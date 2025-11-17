@@ -1,6 +1,6 @@
-import EventEmitter from "eventemitter3"
-import PSHEvent, { PSHEventType } from "./PSHEvent"
-import Pea from "../Pea"
+import EventEmitter from 'eventemitter3'
+import PSHEvent, { PSHEventType } from './PSHEvent'
+import Pea from '../Pea'
 
 export default class PSHEventsLight {
   private emitter: EventEmitter

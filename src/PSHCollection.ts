@@ -163,12 +163,28 @@ export default class PSHCollection {
 
   onQuery<Object extends Pea=Pea>(query: PSHDatabaseQuery, call: (results: Object[]) => void|Promise<void>): () => void {
     maybeLog('PSHCollection.onQuery', this.qualifiedName, query)
+    const includedKeys = new Set<string>()
     this.find<Object>(query).then(initialData => {
       maybeLog('PSHCollection.onQuery/initialData', initialData.length)
+      initialData.forEach(item => includedKeys.add(item.id))
       call(initialData)
     })
     return this.on<Object>('write', async (event) => {
-      if (event.data && matchesQuery(event.data, query)) {
+      let requery = false
+      if (event.data) {
+        if (includedKeys.has(event.data.id)) {
+          requery = true
+          if (!matchesQuery(event.data, query)) {
+            includedKeys.delete(event.data.id)
+          }
+        } else {
+          if (matchesQuery(event.data, query)) {
+            requery = true
+            includedKeys.add(event.data.id)
+          }
+        }
+      }
+      if (requery) {
         const results = await this.find<Object>(query)
         call(results)
       }
