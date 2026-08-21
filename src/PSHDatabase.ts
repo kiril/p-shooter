@@ -12,6 +12,9 @@ import PSHColumnDef from './PSHColumnDef'
 import Pea from './Pea'
 import { maybeLog, maybeError, maybeWarn, toSQLQueryable, toSQLWhereClause, assertSafeIdentifier } from './shared'
 import PSHEventsLight from './events/PSHEventsLight'
+import PSHOutbox from './sync/PSHOutbox'
+import PSHHybridClock from './sync/PSHHybridClock'
+import { PSHSyncConfig } from './sync/PSHSyncTypes'
 
 
 export default class PSHDatabase {
@@ -80,12 +83,24 @@ export default class PSHDatabase {
   private collections: Record<string,PSHCollection> = {}
   events = new PSHEventsLight()
 
+  /**
+   * Both null unless `config.sync` is set. Their presence is what every write
+   * path checks to decide whether to do sync bookkeeping, so a purely local
+   * database pays nothing for this.
+   */
+  readonly outbox: PSHOutbox | null = null
+  readonly clock: PSHHybridClock | null = null
+
   get initialized() {
     return this._initialized
   }
 
   private constructor(readonly sqlDb: PSHSQLDriver, config?: PSHDatabaseConfig) {
     this.config = { ...config }
+    if (this.config.sync) {
+      this.clock = new PSHHybridClock(this.config.sync.nodeId)
+      this.outbox = new PSHOutbox(sqlDb)
+    }
   }
 
   get dbName() {
@@ -114,10 +129,31 @@ export default class PSHDatabase {
   private async initialize(force?: boolean) {
     if (this._initialized === 0 || force) {
       maybeLog('PSHDatabase.initialize', this.dbName)
+      if (this.outbox && this.clock) {
+        // Before any collection is touched: the first write must already have
+        // somewhere to queue its outbox row, and a clock that can't re-issue a
+        // timestamp it used before the last restart.
+        await this.outbox.initialize()
+        const state = await this.outbox.getClockState()
+        if (state) this.clock.restore(state)
+      }
       await Promise.all(this.collectionsToInitialize().map(c => this.create(c)))
       this._initialized = Date.now()
     }
     return this
+  }
+
+  /**
+   * Persists the clock after each write that consumed a timestamp.
+   *
+   * Without this, a restart would resume from the physical clock and could
+   * re-issue timestamps that already identify committed writes -- so a stale
+   * version could compare as newer than the one that superseded it.
+   */
+  private async persistClock(): Promise<void> {
+    if (this.outbox && this.clock) {
+      await this.outbox.setClockState(this.clock.state)
+    }
   }
 
   async reset() {
@@ -167,6 +203,13 @@ export default class PSHDatabase {
     // log('PSHDatabase.create', qName)
     const createSQL = `CREATE TABLE IF NOT EXISTS ${colName} (id VARCHAR(32) PRIMARY KEY, json TEXT NOT NULL, date INTEGER NOT NULL)`
     await this.sqlDb.run(createSQL)
+
+    if (this.config.sync) {
+      // The document's version column. A plain nullable column, not generated:
+      // it is not derived from the document, and rows written before sync was
+      // enabled legitimately have no version yet.
+      await this.sqlDb.try(`ALTER TABLE ${colName} ADD COLUMN hlc TEXT`)
+    }
 
     const indices = this.indicesForCollection(colName)
     const existingColumns = await this.columns(colName)
@@ -271,15 +314,54 @@ export default class PSHDatabase {
   }
 
   async save<Data extends Pea>(colName: string, ob: Data): Promise<Data> {
-    const { sql, args } = this.toWrite(colName, ob.id, ob)
-    await this.sqlDb.run(sql, args)
+    const hlc = this.clock?.now()
+    const { sql, args } = this.toWrite(colName, ob.id, ob, hlc)
+
+    if (this.outbox && hlc) {
+      // One transaction, deliberately. If the row committed and the outbox
+      // entry didn't, the change would exist locally with nothing recording
+      // that it still needs to go out -- lost silently, and unrecoverably,
+      // because nothing afterwards knows it was ever meant to sync.
+      const enqueue = this.outbox.toEnqueue({ collection: colName, id: ob.id, op: 'upsert', hlc, json: toJson(ob, ob.id) })
+      // A previous delete of this id must not keep beating later writes.
+      const clearTombstone = this.outbox.toClearTombstone(colName, ob.id)
+      await this.sqlDb.transaction(tx => {
+        tx.executeSql(sql, args)
+        tx.executeSql(clearTombstone.sql, clearTombstone.args)
+        tx.executeSql(enqueue.sql, enqueue.args)
+      })
+      await this.persistClock()
+    } else {
+      await this.sqlDb.run(sql, args)
+    }
+
     this.events.emit({ col: colName, id: ob.id, type: 'write', date: Date.now(), data: ob })
     return ob
   }
 
   async delete(colName: string, id: string) {
     maybeLog('PSHDB: delete', { colName, id })
-    await this.sqlDb.run(`DELETE FROM ${colName} WHERE id = ?`, [id])
+    assertSafeIdentifier(colName)
+    const hlc = this.clock?.now()
+    const sql = `DELETE FROM ${colName} WHERE id = ?`
+
+    if (this.outbox && hlc) {
+      // The tombstone is the part that matters. Without a durable record that
+      // this id was deleted -- and when -- a remote update written while we
+      // were offline would look strictly newer than nothing at all, and the
+      // document would quietly come back.
+      const tombstone = this.outbox.toTombstone(colName, id, hlc)
+      const enqueue = this.outbox.toEnqueue({ collection: colName, id, op: 'delete', hlc })
+      await this.sqlDb.transaction(tx => {
+        tx.executeSql(sql, [id])
+        tx.executeSql(tombstone.sql, tombstone.args)
+        tx.executeSql(enqueue.sql, enqueue.args)
+      })
+      await this.persistClock()
+    } else {
+      await this.sqlDb.run(sql, [id])
+    }
+
     this.events.emit({ col: colName, id, type: 'delete', date: Date.now() })
   }
 
@@ -300,28 +382,30 @@ export default class PSHDatabase {
     await this.sqlDb.try(`DELETE FROM ${colName}`)
   }
 
-  toWrite<Data extends Pea>(colName: string, id: string, ob: Data): PSHDeferredWrite {
-    // Strip `saved` before serializing: it's a locally-computed read-time
-    // annotation (see unwrap() below, which always overwrites it from the
-    // `date` column), not part of the document. Baking a stale,
-    // locally-derived timestamp into the canonical `json` blob is
-    // particularly bad here since that same blob is meant to mirror into a
-    // remote Postgres `json` column -- anything reading it there would see a
-    // meaningless local value.
-    const { saved: _saved, ...rest } = ob
-    const json = JSON.stringify({ ...rest, id })
+  /**
+   * `hlc` is written only when sync is enabled -- it's the document's version,
+   * and the basis for conflict resolution on pull.
+   */
+  toWrite<Data extends Pea>(colName: string, id: string, ob: Data, hlc?: string): PSHDeferredWrite {
+    const json = toJson(ob, id)
     const now = Date.now()
-    
-    // Only the three real columns are ever written. Index columns are SQLite
-    // generated columns computed from `json`, so there is nothing to extract
-    // here and nothing that can fall out of sync with the document -- and
-    // SQLite would reject the attempt anyway ("cannot INSERT into generated
-    // column"). This used to walk every declared index path with _.get and
-    // splice the values into both the INSERT and the ON CONFLICT clause.
+
+    // Only real columns are ever written. Index columns are SQLite generated
+    // columns computed from `json`, so there is nothing to extract here and
+    // nothing that can fall out of sync with the document -- and SQLite would
+    // reject the attempt anyway ("cannot INSERT into generated column"). This
+    // used to walk every declared index path with _.get and splice the values
+    // into both the INSERT and the ON CONFLICT clause.
     const allColumns = ['id', 'json', 'date']
     const allValues: unknown[] = [id, json, now]
     const onConflictKeys = ['json', 'date']
     const onConflictValues: unknown[] = [json, now]
+    if (hlc) {
+      allColumns.push('hlc')
+      allValues.push(hlc)
+      onConflictKeys.push('hlc')
+      onConflictValues.push(hlc)
+    }
 
     const sql = `INSERT INTO ${colName} (${allColumns.join(', ')}) VALUES (${new Array(allColumns.length).fill('?').join(', ')}) ON CONFLICT DO UPDATE SET ${onConflictKeys.map(k => `${k} = ?`).join(', ')}`
     const args = allValues.concat(onConflictValues)
@@ -341,6 +425,33 @@ export default class PSHDatabase {
 
 export interface PSHDatabaseConfig {
   indices?: Record<string, PSHIndexSpec[]>
+  /**
+   * Enables the sync bookkeeping: an outbox row written in the same
+   * transaction as every document change, tombstones for deletes, and an `hlc`
+   * version column on each collection table.
+   *
+   * Off by default -- it costs a transaction per write and three extra tables,
+   * which is not worth paying for a purely local store. See
+   * docs/adr/003-sync-layer.md.
+   */
+  sync?: PSHSyncConfig
+}
+
+/**
+ * The canonical serialization of a document.
+ *
+ * Extracted so the row write and the outbox entry describing it are byte-for-byte
+ * the same JSON -- if they could diverge, the remote would receive something
+ * subtly different from what was stored locally.
+ *
+ * `saved` is stripped: it's a locally-computed read-time annotation (unwrap()
+ * always overwrites it from the `date` column), not part of the document.
+ * Baking a stale local timestamp into the blob is particularly bad here, since
+ * this exact string is what mirrors into the remote `json` column.
+ */
+const toJson = <Data extends Pea>(ob: Data, id: string): string => {
+  const { saved: _saved, ...rest } = ob
+  return JSON.stringify({ ...rest, id })
 }
 
 const unwrap = <Data extends Pea>(wrapper: Wrapped): Data => {
