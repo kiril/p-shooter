@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    // The base tsconfig uses "react-native" JSX mode, which *preserves* JSX
+    // syntax in the emitted output on the assumption that Metro/Babel will
+    // transform it downstream. ts-jest's output runs directly in Node with
+    // no such step, so test files with JSX (useFresh.test.tsx) need it
+    // actually compiled to React.createElement(...) calls here.
+    "jsx": "react"
+  },
+  "include": ["src/**/*", "tests/**/*"],
+  "exclude": ["node_modules", "dist"]
+}

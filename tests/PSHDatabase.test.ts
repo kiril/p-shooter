@@ -1,0 +1,170 @@
+import { freshDb } from './support/db'
+import PSHIndexing from '../src/PSHIndexing'
+import Pea from '../src/Pea'
+
+interface User extends Pea {
+  email: string
+  age?: number
+  address?: { geo?: { lat?: number } }
+}
+
+describe('PSHDatabase.create', () => {
+  it('creates promoted index columns with their declared SQL type (regression: ADD COLUMN used to omit the type entirely)', async () => {
+    const db = await freshDb({
+      indices: {
+        users: [PSHIndexing.make({ path: 'age', type: 'INT' }), PSHIndexing.make({ path: 'email', type: 'V16' })],
+      },
+    })
+    await db.col('users').describe()
+    const desc = await db.describe('users')
+    const byName = Object.fromEntries((desc.columns as any[]).map((c) => [c.name, c.type]))
+    expect(byName.age).toBe('INTEGER')
+    expect(byName.email).toBe('VARCHAR(16)')
+  })
+
+  it('creates nested-path index columns correctly (regression: only the first "." was replaced)', async () => {
+    const db = await freshDb({ indices: { users: [PSHIndexing.make({ path: 'address.geo.lat', type: 'REAL' })] } })
+    const desc = await db.describe('users')
+    const names = (desc.columns as any[]).map((c) => c.name)
+    expect(names).toContain('address__geo__lat')
+  })
+})
+
+describe('PSHDatabase read/write', () => {
+  it('round-trips a document through save/get', async () => {
+    const db = await freshDb()
+    const users = db.col('users')
+    await users.save<User>({ id: 'u1', collection: 'users', email: 'a@b.com' })
+    const got = await users.get<User>('u1')
+    expect(got?.email).toBe('a@b.com')
+    expect(got?.saved).toEqual(expect.any(Number))
+  })
+
+  it('does not bake a stale "saved" value into the stored JSON blob (regression: toWrite() spread the whole object, saved field included)', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await db.save<User>('users', { id: 'u1', collection: 'users', email: 'a@b.com', saved: 999 })
+    const raw = await db.sqlDb.get<{ json: string }>('SELECT json FROM users WHERE id = ?', ['u1'])
+    const stored = JSON.parse(raw!.json)
+    expect(stored.saved).toBeUndefined()
+  })
+
+  it('throws rather than fabricating a placeholder id for a corrupt row (regression: unwrap() used to fall back to the literal id "WTAF")', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await db.sqlDb.run('INSERT INTO users (id, json, date) VALUES (?, ?, ?)', ['', '{}', Date.now()])
+    await expect(db.all('users')).rejects.toThrow()
+  })
+
+  it('deletes a document', async () => {
+    const db = await freshDb()
+    const users = db.col('users')
+    await users.save<User>({ id: 'u1', collection: 'users', email: 'a@b.com' })
+    await users.delete('u1')
+    expect(await users.get('u1')).toBeNull()
+  })
+})
+
+describe('PSHDatabase.findOne / dedupe', () => {
+  // Both docs get distinct ids but the same (non-unique, intentionally --
+  // that's what makes this a "duplicate") value in a promoted column, so a
+  // query against that column returns more than one physical row.
+  const dupeConfig = { indices: { users: [PSHIndexing.make('email')] } }
+
+  it('findOne is a pure read: it throws rather than silently deleting extra matches (regression: findOne used to delete duplicates as a side effect)', async () => {
+    const db = await freshDb(dupeConfig)
+    await db.save<User>('users', { id: 'u1', collection: 'users', email: 'dup@b.com' })
+    await db.save<User>('users', { id: 'u2', collection: 'users', email: 'dup@b.com' })
+
+    await expect(db.findOne<User>('users', { email: 'dup@b.com' })).rejects.toThrow()
+    // Both rows must still exist -- findOne must not have deleted anything.
+    expect(await db.get('users', 'u1')).not.toBeNull()
+    expect(await db.get('users', 'u2')).not.toBeNull()
+  })
+
+  it('dedupe() explicitly removes all but one matching row and returns the survivor', async () => {
+    const db = await freshDb(dupeConfig)
+    await db.save<User>('users', { id: 'u1', collection: 'users', email: 'dup@b.com' })
+    await db.save<User>('users', { id: 'u2', collection: 'users', email: 'dup@b.com' })
+
+    const survivor = await db.dedupe<User>('users', { email: 'dup@b.com' })
+    expect(survivor).not.toBeNull()
+    const remaining = await db.find<User>('users', { email: 'dup@b.com' })
+    expect(remaining).toHaveLength(1)
+  })
+})
+
+describe('PSHDatabase.tables', () => {
+  it('lists created tables (regression: WHERE type="table" relied on a legacy double-quoted-string misfeature)', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await db.create('posts')
+    const tables = await db.tables()
+    expect(tables).toEqual(expect.arrayContaining(['users', 'posts']))
+  })
+})
+
+describe('PSHDatabase.drop / explain / count / describe', () => {
+  it('drop removes a table', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await db.drop('users')
+    expect(await db.tables()).not.toContain('users')
+  })
+
+  it('count reflects the number of rows', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await db.save<User>('users', { id: 'u1', collection: 'users', email: 'a@b.com' })
+    expect(await db.count('users')).toBe(1)
+  })
+
+  it('explain runs without throwing (diagnostic helper, no return value)', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await expect(db.explain('users', { id: 'u1' })).resolves.toBeUndefined()
+  })
+
+  it('describe reports the physical columns', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    const desc = await db.describe('users')
+    expect(desc.name).toBe('users')
+  })
+})
+
+describe('PSHDatabase.reset', () => {
+  it('drops all tables and re-creates configured collections', async () => {
+    const db = await freshDb({ indices: { users: [PSHIndexing.make('email')] } })
+    await db.col('users').save<User>({ id: 'u1', collection: 'users', email: 'a@b.com' })
+    await db.reset()
+    expect(await db.get('users', 'u1')).toBeNull()
+    const desc = await db.describe('users')
+    expect((desc.columns as any[]).map((c) => c.name)).toContain('email')
+  })
+})
+
+describe('PSHDatabase.deleteOne', () => {
+  it('deletes rows matching a query, including operator conditions', async () => {
+    const db = await freshDb({ indices: { users: [PSHIndexing.make({ path: 'age', type: 'INT' })] } })
+    await db.save<User>('users', { id: 'u1', collection: 'users', email: 'a@b.com', age: 10 })
+    await db.save<User>('users', { id: 'u2', collection: 'users', email: 'b@b.com', age: 40 })
+    await db.deleteOne('users', { age: ['>', 20] })
+    expect(await db.get('users', 'u2')).toBeNull()
+    expect(await db.get('users', 'u1')).not.toBeNull()
+  })
+
+  it('rejects an unsafe column name (regression: deleteOne built its WHERE clause with no validation at all)', async () => {
+    const db = await freshDb()
+    await expect(db.deleteOne('users', { 'x; DROP TABLE users --': 1 })).rejects.toThrow()
+  })
+})
+
+describe('PSHDatabase.connect failure caching', () => {
+  it('forTesting() does not share state across independent databases', async () => {
+    const dbA = await freshDb()
+    const dbB = await freshDb()
+    await dbA.col('users').save<User>({ id: 'u1', collection: 'users', email: 'a@b.com' })
+    expect(await dbB.col('users').get('u1')).toBeNull()
+  })
+})

@@ -13,8 +13,9 @@
     "build": "rollup -c",
     "test": "jest",
     "test:watch": "jest --watch",
-    "lint": "eslint src/**/*.{ts,tsx}",
-    "format": "prettier --write src/**/*.{ts,tsx}",
+    "lint": "eslint src tests",
+    "lint:fix": "eslint src tests --fix",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"tests/**/*.{ts,tsx}\"",
     "prepublishOnly": "pnpm run build"
   },
   "keywords": [
@@ -38,6 +39,7 @@
     "@types/node": "^24.2.0",
     "@types/react": "^19.1.9",
     "@types/react-native": "^0.73.0",
+    "@types/react-test-renderer": "^19.0.0",
     "@types/underscore": "^1.13.0",
     "@typescript-eslint/eslint-plugin": "^8.39.0",
     "@typescript-eslint/parser": "^8.39.0",
@@ -46,6 +48,7 @@
     "prettier": "^3.6.2",
     "react": "^19.1.1",
     "react-native": "^0.80.2",
+    "react-test-renderer": "^19.1.1",
     "rollup": "^4.46.2",
     "rollup-plugin-dts": "^6.2.1",
     "ts-jest": "^29.4.1",
@@ -54,8 +57,6 @@
   },
   "dependencies": {
     "eventemitter3": "^5.0.1",
-    "react": "^19.1.1",
-    "react-native": "^0.80.2",
     "react-native-sqlite-2": "^3.6.2",
     "react-native-uuid": "^2.0.3",
     "underscore": "^1.13.7"
@@ -66,5 +67,10 @@
   },
   "bundledDependencies": [
     "react-native-sqlite-2"
-  ]
+  ],
+  "pnpm": {
+    "overrides": {
+      "jest-environment-node": "^30.0.5"
+    }
+  }
 }

@@ -11,7 +11,7 @@ const useFresh = <Object extends Pea>(collection: PSHCollection, id?: string) =>
     setError(null)
     setData(undefined)
     if (id) {
-      return collection.onDoc<Object>(id, setData)
+      return collection.onDoc<Object>(id, setData, (error) => setError(error instanceof Error ? error : new Error(String(error))))
     }
   }, [collection, id])
 

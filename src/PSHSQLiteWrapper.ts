@@ -17,13 +17,16 @@ interface SQLiteConnectionOptions {
 
 export default class PSHSQLiteWrapper {
   sqlDb: WebsqlDatabase
-  constructor(db: WebsqlDatabase) {
+  readonly name: string
+
+  constructor(db: WebsqlDatabase, name: string) {
     this.sqlDb = db
+    this.name = name
   }
 
   static connect({ name, version, description, size }: SQLiteConnectionOptions): Promise<PSHSQLiteWrapper> {
     return new Promise((resolve) => {
-      const onConnect = (db: WebsqlDatabase) => resolve(new PSHSQLiteWrapper(db))
+      const onConnect = (db: WebsqlDatabase) => resolve(new PSHSQLiteWrapper(db, name))
       size = typeof size === 'number' ? size : -1
       SQLite.openDatabase({ name, version, description, size  }, onConnect)
     })
@@ -43,7 +46,11 @@ export default class PSHSQLiteWrapper {
   }
 
   async tables(): Promise<string[]> {
-    const res = await this.query<{ name: string }>('SELECT name FROM sqlite_schema WHERE type="table" ORDER BY name')
+    // Single-quoted string literal: double-quoted 'table' relies on SQLite's
+    // legacy "double-quoted string" misfeature, which newer SQLite builds
+    // (including the one bundled by node:sqlite, used in tests) reject with
+    // "no such column: \"table\"".
+    const res = await this.query<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
     return res.map(r => r.name)
   }
 

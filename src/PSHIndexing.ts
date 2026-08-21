@@ -2,8 +2,12 @@ import PSHColumnDef from './PSHColumnDef'
 import { dataTypeToColumnType, PSHDataType } from './shared'
 
 
-const indexPathToField = (path: string) => path.replace('.', '__')
-const fieldToIndexPath = (field: string) => field.replace('__', '.')
+// .replaceAll, not .replace: a plain .replace() only swaps the FIRST dot/
+// double-underscore, so a nested path like "address.geo.lat" became the
+// column name "address__geo.lat" (a literal dot in a SQL identifier) instead
+// of "address__geo__lat". Anything more than one level deep was broken.
+const indexPathToField = (path: string) => path.replaceAll('.', '__')
+const fieldToIndexPath = (field: string) => field.replaceAll('__', '.')
 const toFieldName = (ix: PSHIndexSpec): string => ix.fields.map(({ path }) => indexPathToField(path)).join('___')
 const toIndex = (ix: PSHIndexSpec, colName: string): string => `${toFieldName(ix)} ON ${colName} (${ix.fields.map(ip => indexPathToField(ip.path)).join(', ')})`
 const toColumns = (ix: PSHIndexSpec): PSHColumnDef[] => ix.fields.map(({ path, type }) => ({ name: indexPathToField(path), type: dataTypeToColumnType(type) }))

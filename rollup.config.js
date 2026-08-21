@@ -13,7 +13,12 @@ export default [
     output: {
       file: 'dist/index.esm.js',
       format: 'esm',
-      sourcemap: true
+      sourcemap: true,
+      // PSHDatabase.connect() lazy-loads PSHSQLiteWrapper via dynamic
+      // import() so that merely importing PSHDatabase (as tests do) doesn't
+      // pull in the react-native-sqlite-2 native module. Rollup requires
+      // this when bundling to a single output file rather than a directory.
+      inlineDynamicImports: true
     },
     plugins: [
       resolve(),
@@ -28,7 +33,8 @@ export default [
     output: {
       file: 'dist/index.cjs.js',
       format: 'cjs',
-      sourcemap: true
+      sourcemap: true,
+      inlineDynamicImports: true
     },
     plugins: [
       resolve(),

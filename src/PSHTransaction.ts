@@ -1,18 +1,23 @@
-import { SQLTransaction } from 'react-native-sqlite-2'
-
 import PSHRef from './PSHRef'
 import PSHCollection from './PSHCollection'
 import PSHDeferredWrite from './PSHDeferredWrite'
-import PSHSQLiteWrapper from './PSHSQLiteWrapper'
+import PSHSQLDriver, { PSHSQLTransactionHandle } from './PSHSQLDriver'
 import Pea from './Pea'
 import { maybeLog } from './shared'
 
 
 export default class PSHTransaction {
-  sqlDb: PSHSQLiteWrapper
+  sqlDb: PSHSQLDriver
   toAdd: PSHAdd[] = []
+  // Collections referenced by pending adds whose table creation hasn't been
+  // waited on yet. execute() previously ran the batched INSERTs without
+  // awaiting any of this, so a transaction touching a collection for the
+  // first time raced its own table creation -- sometimes a clean "no such
+  // table" error, sometimes (confirmed empirically) the INSERT silently
+  // losing to a CREATE TABLE that hadn't landed yet, with no error at all.
+  private pendingCollections = new Set<PSHCollection>()
 
-  constructor(sqlDb: PSHSQLiteWrapper) {
+  constructor(sqlDb: PSHSQLDriver) {
     this.sqlDb = sqlDb
   }
 
@@ -21,7 +26,7 @@ export default class PSHTransaction {
   }
 
   add<T extends Pea>(col: PSHCollection, doc: T) {
-    col.initialize()
+    this.pendingCollections.add(col)
     this.toAdd.push(new PSHAdd(col, doc))
   }
 
@@ -59,7 +64,9 @@ export default class PSHTransaction {
 
   async execute() {
     maybeLog('PSHTransaction.execute...')
-    const writeAll = (tx: SQLTransaction) => this.toAdd.map(a => a.toWrite()).forEach(({ sql, args }) => tx.executeSql(sql, args))
+    await Promise.all([...this.pendingCollections].map(col => col.initialize()))
+    this.pendingCollections.clear()
+    const writeAll = (tx: PSHSQLTransactionHandle) => this.toAdd.map(a => a.toWrite()).forEach(({ sql, args }) => tx.executeSql(sql, args))
     await this.sqlDb.transaction(writeAll).then(() => this.toAdd = [])
   }
 }
@@ -73,7 +80,13 @@ class PSHAdd implements PSHCommand {
   obj: Pea
 
   constructor(col: PSHCollection, obj: Pea) {
-    this.ref = col.ref()
+    // col.ref() with no argument mints a brand-new random id -- passing
+    // obj.id keeps this write targeting the document the caller actually
+    // gave us. Without this, every PSHTransaction.add() silently discarded
+    // the caller's id and wrote a new row under a fresh random uuid instead,
+    // making the batch API unusable for updating (as opposed to only ever
+    // inserting brand-new) documents.
+    this.ref = col.ref(obj.id)
     this.obj = obj
   }
 

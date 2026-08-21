@@ -18,7 +18,11 @@ export default class PSHCollection {
     // debug('PSHCollection.constructor', db.dbName, name)
     this.db = db
     this.name = name
-    this.initialize()
+    // Intentionally not awaited -- a constructor can't be async. This just
+    // optimistically kicks off table creation early; every public method on
+    // this class awaits initialize() itself before doing anything, so a
+    // failure here surfaces there instead of being silently lost.
+    void this.initialize()
   }
 
   get qualifiedName() {
@@ -47,6 +51,11 @@ export default class PSHCollection {
       this._initializePromise = promise = new Promise<void>((resolve, reject) => {
         if (this._initialized > this.db.initialized) {
           // debug('PSHCollection.initialize/SKIP', this.name, `@${this.db.dbName}`)
+          // This promise must still settle -- returning bare here used to
+          // leave it pending forever, so every caller of `await
+          // col.initialize()` (i.e. every public method on this class) would
+          // hang indefinitely whenever this SKIP branch was hit.
+          resolve()
           return
         }
         this.db.create(this.name)
@@ -148,45 +157,77 @@ export default class PSHCollection {
     return ret
   }
 
-  onDoc<Data extends Pea=Pea>(id: string, call: (object: Data|undefined) => void): () => void {
-    this.get<Data>(id).then(initialDoc => {
-      if (initialDoc) {
-        try {
+  // `onError` reports failures from the initial fetch (e.g. a DB error) and
+  // from `call` throwing on a later write event. Previously the initial
+  // fetch's promise had no .catch() at all -- a rejection became an
+  // unhandled promise rejection and callers had no way to find out.
+  onDoc<Data extends Pea=Pea>(id: string, call: (object: Data|undefined) => void, onError?: (error: unknown) => void): () => void {
+    this.get<Data>(id)
+      .then(initialDoc => {
+        if (initialDoc) {
           call(initialDoc)
-        } catch (error) {
-          maybeError('PSHCollection.onDoc callback error:', error)
         }
+      })
+      .catch(error => {
+        maybeError('PSHCollection.onDoc initial fetch error:', error)
+        onError?.(error)
+      })
+    return this.db.events.onDocument<Data>(this.name, id, 'write', (event) => {
+      try {
+        call(event.data)
+      } catch (error) {
+        maybeError('PSHCollection.onDoc callback error:', error)
+        onError?.(error)
       }
     })
-    return this.db.events.onDocument<Data>(this.name, id, 'write', (event) => call(event.data))
   }
 
-  onQuery<Object extends Pea=Pea>(query: PSHDatabaseQuery, call: (results: Object[]) => void|Promise<void>): () => void {
+  // `onError` mirrors onDoc's: it reports failures from the initial fetch
+  // and from `call` (which may itself be async, per its return type). Both
+  // used to be floating promises with no error handling at all -- a
+  // rejection from the initial find(), or a rejected promise returned by
+  // `call`, became an unhandled promise rejection with no way for the
+  // caller to find out.
+  onQuery<Object extends Pea=Pea>(query: PSHDatabaseQuery, call: (results: Object[]) => void|Promise<void>, onError?: (error: unknown) => void): () => void {
     maybeLog('PSHCollection.onQuery', this.qualifiedName, query)
     const includedKeys = new Set<string>()
+    const deliver = (results: Object[]) => {
+      Promise.resolve(call(results)).catch(error => {
+        maybeError('PSHCollection.onQuery callback error:', error)
+        onError?.(error)
+      })
+    }
     this.find<Object>(query).then(initialData => {
       maybeLog('PSHCollection.onQuery/initialData', initialData.length)
       initialData.forEach(item => includedKeys.add(item.id))
-      call(initialData)
+      deliver(initialData)
+    }).catch(error => {
+      maybeError('PSHCollection.onQuery initial fetch error:', error)
+      onError?.(error)
     })
     return this.on<Object>('write', async (event) => {
-      let requery = false
-      if (event.data) {
-        if (includedKeys.has(event.data.id)) {
-          requery = true
-          if (!matchesQuery(event.data, query)) {
-            includedKeys.delete(event.data.id)
-          }
-        } else {
-          if (matchesQuery(event.data, query)) {
+      try {
+        let requery = false
+        if (event.data) {
+          if (includedKeys.has(event.data.id)) {
             requery = true
-            includedKeys.add(event.data.id)
+            if (!matchesQuery(event.data, query)) {
+              includedKeys.delete(event.data.id)
+            }
+          } else {
+            if (matchesQuery(event.data, query)) {
+              requery = true
+              includedKeys.add(event.data.id)
+            }
           }
         }
-      }
-      if (requery) {
-        const results = await this.find<Object>(query)
-        call(results)
+        if (requery) {
+          const results = await this.find<Object>(query)
+          deliver(results)
+        }
+      } catch (error) {
+        maybeError('PSHCollection.onQuery requery error:', error)
+        onError?.(error)
       }
     })
   }

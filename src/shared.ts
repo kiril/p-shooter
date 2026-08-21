@@ -1,5 +1,5 @@
 import { isArray } from "underscore"
-import PSHDatabaseQuery, { PSHDatabaseQueryCondition, PSHDatabaseQueryOperator, PSHDatabaseQueryValue } from "./PSHDatabaseQuery"
+import PSHDatabaseQuery, { PSHDatabaseQueryCondition, PSHDatabaseQueryOperand, PSHDatabaseQueryOperator, PSHDatabaseQueryValue } from "./PSHDatabaseQuery"
 import Pea from "./Pea"
 
 export type PSHDataType = 'V8'|'V16'|'V32'|'REAL'|'INT'|'BOOLEAN'|'BLOB'|'TEXT'
@@ -9,6 +9,15 @@ export const setDebug = (debug: boolean) => _debug = debug
 export const maybeLog = (...args: any[]) => { if (_debug) console.log(...args) }
 export const maybeError = (...args: any[]) => { if (_debug) console.error(...args) }
 export const maybeWarn = (...args: any[]) => { if (_debug) console.warn(...args) }
+
+// Throws instead of silently returning `undefined` when a switch statement
+// over a union type doesn't cover every case. Combined with
+// @typescript-eslint/switch-exhaustiveness-check (see eslint.config.js),
+// adding a new union member without adding a matching case now fails to
+// *compile*, not just lint.
+const assertNever = (x: never, context: string): never => {
+  throw new Error(`${context}: unhandled case ${JSON.stringify(x)}`)
+}
 
 export const dataTypeToColumnType = (dt: PSHDataType) => {
   switch (dt) {
@@ -20,17 +29,85 @@ export const dataTypeToColumnType = (dt: PSHDataType) => {
     case 'BOOLEAN': return 'INTEGER'
     case 'BLOB': return 'BLOB'
     case 'TEXT': return 'TEXT'
+    default: return assertNever(dt, 'dataTypeToColumnType')
   }
 }
 
+const SAFE_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
+const QUERY_OPERATORS: readonly PSHDatabaseQueryOperator[] = ['=', '>', '<', '>=', '<=', '!=', 'in', 'not in', 'like']
+
+// Column/table names and operators used to be interpolated straight into
+// SQL text with no validation beyond TypeScript's compile-time types --
+// fine as long as every caller is trusted, but this library's whole job is
+// bridging to data that ultimately comes from outside the process (a synced
+// remote store). These are cheap allowlist checks, not a general sanitizer:
+// they reject anything that isn't a plain identifier or a known operator
+// rather than trying to escape arbitrary input.
+export const assertSafeIdentifier = (name: string): string => {
+  if (!SAFE_IDENTIFIER.test(name)) {
+    throw new Error(`Unsafe SQL identifier: ${JSON.stringify(name)}`)
+  }
+  return name
+}
+
+const assertKnownOperator = (op: string): PSHDatabaseQueryOperator => {
+  if (!(QUERY_OPERATORS as string[]).includes(op)) {
+    throw new Error(`Unknown query operator: ${JSON.stringify(op)}`)
+  }
+  return op as PSHDatabaseQueryOperator
+}
+
+const asOperandList = (operand: PSHDatabaseQueryOperand): PSHDatabaseQueryValue[] => isArray(operand) ? operand : [operand]
+
 export type PSHSQLQueryable = [string, Array<PSHDatabaseQueryValue>]
+export type PSHSQLWhereClause = [string, Array<PSHDatabaseQueryValue>]
+
+/**
+ * Builds the `WHERE ...` fragment (no leading "WHERE") and its bound args
+ * for a PSHDatabaseQuery. Shared by toSQLQueryable() (SELECT) and
+ * PSHDatabase.deleteOne() (DELETE) so both statement types get the same
+ * identifier/operator validation and the same "in"/"not in" list handling,
+ * instead of deleteOne hand-rolling its own (weaker) WHERE-clause builder.
+ */
+export function toSQLWhereClause(query: PSHDatabaseQuery): PSHSQLWhereClause {
+  const pairs = Object.entries(query).map(([k, v]) => ({ k: assertSafeIdentifier(k), v }))
+
+  const clause = ({ k, v }: { k: string, v: PSHDatabaseQueryCondition }): string => {
+    if (!isArray(v)) return `${k} = ?`
+    const [rawOperator, operand] = v as [string, PSHDatabaseQueryOperand]
+    const operator = assertKnownOperator(rawOperator)
+    if (operator === 'in' || operator === 'not in') {
+      // Previously this bound the whole array to a single `?` placeholder,
+      // which SQLite can't do -- "in"/"not in" queries never actually
+      // worked. A list needs one placeholder per element.
+      const list = asOperandList(operand)
+      if (list.length === 0) {
+        // "col IN ()" is invalid SQL. An empty list means "matches nothing"
+        // for `in`, and "matches everything" for `not in`.
+        return operator === 'in' ? '0 = 1' : '1 = 1'
+      }
+      return `${k} ${operator} (${list.map(() => '?').join(', ')})`
+    }
+    return `${k} ${operator} ?`
+  }
+
+  const arg = ({ v }: { k: string, v: PSHDatabaseQueryCondition }): PSHDatabaseQueryValue[] => {
+    if (!isArray(v)) return [v as PSHDatabaseQueryValue]
+    const [rawOperator, operand] = v as [string, PSHDatabaseQueryOperand]
+    if (rawOperator === 'in' || rawOperator === 'not in') {
+      return asOperandList(operand)
+    }
+    return [operand as PSHDatabaseQueryValue]
+  }
+
+  const args = pairs.flatMap(arg)
+  return [pairs.map(clause).join(' AND '), args]
+}
 
 export function toSQLQueryable(colName: string, query: PSHDatabaseQuery): PSHSQLQueryable {
-  const pairs = Object.entries(query).map(([k, v]) => ({ k, v }))
-  const clause = ({ k, v }: { k: string, v: unknown }) => isArray(v) ? `${k} ${(v as [string, unknown])[0]} ?` : `${k} = ?`
-  const arg = ({ v }: { k: string, v: PSHDatabaseQueryCondition }) => isArray(v) ? (v as [string, PSHDatabaseQueryValue])[1] : v
-  const args = pairs.map(arg)
-  const sql = `SELECT id, json, date FROM ${colName} WHERE ${pairs.map(clause).join(' AND ')}`
+  assertSafeIdentifier(colName)
+  const [whereSql, args] = toSQLWhereClause(query)
+  const sql = `SELECT id, json, date FROM ${colName} WHERE ${whereSql}`
   return [sql, args]
 }
 
@@ -38,21 +115,25 @@ export const matchesQuery = <Object extends Pea=Pea>(object: Object|undefined, q
   if (!object) return false
   return Object.entries(query).every(([queryKey, queryValue]) => {
     const objectValue = object[queryKey as keyof Object] as PSHDatabaseQueryValue|undefined
-    if (isArray(queryValue)) {
-      const [operator, queryOperand] = queryValue as [PSHDatabaseQueryOperator, PSHDatabaseQueryValue]
-      switch (operator) {
-        case '=': return objectValue === queryOperand
-        case '>': return (objectValue as number) > (queryOperand as number)
-        case '<': return (objectValue as number) < (queryOperand as number)
-        case '>=': return (objectValue as number) >= (queryOperand as number)
-        case '<=': return (objectValue as number) <= (queryOperand as number)
-        case '!=': return objectValue !== queryOperand
-        case 'in': return objectValue && (queryValue as PSHDatabaseQueryValue[]).includes(objectValue)
-        case 'not in': return !objectValue || !(queryValue as PSHDatabaseQueryValue[]).includes(objectValue)
-        case 'like': return typeof objectValue === 'string' && objectValue.includes(queryOperand as string)
-      }
-    } else {
+    if (!isArray(queryValue)) {
       return objectValue === queryValue
+    }
+    const [operator, queryOperand] = queryValue as [PSHDatabaseQueryOperator, PSHDatabaseQueryOperand]
+    switch (operator) {
+      case '=': return objectValue === queryOperand
+      case '>': return (objectValue as number) > (queryOperand as number)
+      case '<': return (objectValue as number) < (queryOperand as number)
+      case '>=': return (objectValue as number) >= (queryOperand as number)
+      case '<=': return (objectValue as number) <= (queryOperand as number)
+      case '!=': return objectValue !== queryOperand
+      // Previously used `queryValue` here (the whole [operator, operand]
+      // tuple) instead of the operand list, so `in`/`not in` checked
+      // whether objectValue was one of the two tuple elements -- never
+      // whether it appeared in the intended list.
+      case 'in': return objectValue != null && asOperandList(queryOperand).includes(objectValue)
+      case 'not in': return objectValue == null || !asOperandList(queryOperand).includes(objectValue)
+      case 'like': return typeof objectValue === 'string' && objectValue.includes(queryOperand as string)
+      default: return assertNever(operator, 'matchesQuery')
     }
   })
 }
