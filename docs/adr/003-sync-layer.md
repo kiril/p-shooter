@@ -1,6 +1,7 @@
 # ADR 003 — Remote-agnostic sync
 
-**Status:** Proposed — not implemented
+**Status:** Implemented — `PSHSyncEngine`, `PSHOutbox`, `PSHHybridClock`,
+`PSHPostgresSchema`. Not yet exercised against a real remote.
 
 ## Context
 
@@ -117,6 +118,37 @@ Two version/type details worth pinning down before writing the generator:
 Emitting the Postgres DDL from `PSHIndexSpec` is in scope for this work;
 *applying* it is not — that's a migration the consumer runs.
 
+## Decided during implementation
+
+**Push before pull.** If we pulled first, a remote version of a document just
+edited locally would be resolved against state the remote hasn't seen yet, and
+a perfectly good local write could lose to a version that predates it. Pushing
+first means the remote's view is current before we ask what it thinks.
+
+**Applying a remote change must not re-queue it.** Otherwise every pull
+re-queues what it just received and pushes it straight back — two synced
+devices echoing the same document at each other forever. The single exception
+is a resolver-produced *merge*: a version that exists nowhere else yet, so it
+does have to go out, or the merge stays invisible to every other device.
+`applyRemote` distinguishes these by reference identity — returning `local`
+unchanged is how a resolver says "keep ours".
+
+**Pull is at-least-once, not exactly-once.** The cursor advances only after a
+whole page is applied, so an interruption re-fetches rather than skips. Safe
+because applying a change is idempotent: resolution compares versions, so a
+redelivered change is a no-op the second time. There's a test for that
+specifically, since "idempotent" is easy to claim and easy to get wrong.
+
+**Concurrent `sync()` calls share one run.** Two overlapping drains would hand
+the same outbox rows to the transport twice.
+
+**Pulled changes emit events.** A pulled change is as real as a local one, so
+`useFresh`/`onDoc`/`onQuery` subscribers see it; otherwise the UI silently goes
+stale on remote updates.
+
+**Sync is opt-in** (`config.sync`). It costs a transaction per write and three
+tables, which isn't worth paying for a purely local store.
+
 ## Interaction with encryption (ADR 002)
 
 The outbox lives inside the encrypted database, so queued changes are
@@ -136,13 +168,26 @@ stated plainly in the docs rather than left for someone to assume.
   (`sync()` returning a promise) rather than a hidden timer, so consumers keep
   control of when work happens.
 
+## Resolved
+
+- **Whole documents, not diffs.** Simpler, matches the blob layout, and diffs
+  would have to be reconstructed on both sides for no gain at these sizes.
+- **Batch size** is `config.sync.batchSize` (default 100), independent of
+  `PSHTransaction`'s — they're unrelated concerns and coupling them would mean
+  a transport limit silently changing local write batching.
+
 ## Open questions
 
-1. Per-document or per-field conflict resolution? Per-field merges more
-   gracefully but requires per-field HLCs, which multiplies metadata size.
-2. Does `pull()` deliver whole documents or diffs? Whole documents are far
-   simpler and match the blob layout; diffs matter only if documents get large.
-3. Where does `nodeId` come from, and does it survive reinstall? If it doesn't,
-   HLC comparability across a reinstall is weakened.
-4. Batch sizing: `PSHTransaction` already has a `batchSize` notion — reuse it or
-   let the transport advertise its own limit?
+1. Per-document or per-field conflict resolution? Currently per-document.
+   Per-field merges more gracefully but needs per-field HLCs, which multiplies
+   metadata size. The `PSHConflictResolver` hook lets a consumer implement
+   field-level merging today without the library taking on that cost.
+2. Where does `nodeId` come from, and does it survive reinstall? Currently the
+   consumer's problem, which is a real gap: two devices sharing a nodeId can
+   mint identical timestamps and the tiebreaker stops working. The library
+   should probably mint and store one rather than trusting the caller.
+3. Tombstone garbage collection is not implemented — they accumulate forever.
+   Needs an acknowledged-past watermark before they can be safely dropped, and
+   that watermark has to come from the remote.
+4. `attempts` is recorded but nothing acts on it. No backoff, no dead-letter
+   handling, no cap. A change that can never succeed retries indefinitely.

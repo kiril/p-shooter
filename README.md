@@ -76,6 +76,58 @@ Two things to be clear about:
   [ADR 002](docs/adr/002-at-rest-encryption.md).
 - Encryption is **at rest only**. Anything leaving the device is outside this boundary.
 
+## Sync
+
+Sync is remote-agnostic: you own the transport, the library owns durability,
+ordering and conflict resolution. The entire network surface is two methods.
+
+```ts
+import { PSHDatabase, PSHSyncEngine, type PSHSyncTransport } from 'p-shooter'
+
+const transport: PSHSyncTransport = {
+  push: async (changes) => { await api.post('/sync', changes) },
+  pull: async (cursor) => api.get('/sync', { cursor }),   // -> { changes, cursor }
+}
+
+const db = await PSHDatabase.connect({
+  name: 'my-app',
+  config: {
+    sync: { nodeId: deviceId },        // stable per install, no "-", unique per device
+    indices: { users: [{ path: 'email', unique: true }] },
+  },
+})
+
+const engine = new PSHSyncEngine(db, transport)
+const { pushed, applied, skipped } = await engine.sync()
+```
+
+`sync()` is explicitly driven — no internal timer. When it runs is your call
+(foreground, user action, connectivity change); a storage library doing its own
+network work on a schedule you can't see is a bad citizen on a mobile device.
+
+What you get for enabling it (`config.sync`, off by default):
+
+- An **outbox** row written in the *same transaction* as every document change,
+  so a crash can't leave a committed write with no record that it still needs
+  to sync.
+- **Tombstones**, so a document deleted offline doesn't come back when a remote
+  update arrives.
+- **Hybrid logical clocks** instead of wall-clock last-write-wins, which on
+  skewed device clocks silently discards real writes.
+- Last-write-wins by default, overridable per conflict via
+  `sync.resolve`.
+
+`push()` failures leave the batch queued, so the remote must treat
+`(collection, id, hlc)` as **idempotent** — re-delivery is the designed failure
+mode, because the alternative is losing writes.
+
+`PSHPostgresSchema.schemaFor(collection, indices)` emits the matching Postgres
+DDL (jsonb + `STORED` generated columns), so both sides come from one set of
+index declarations. It emits; it doesn't apply.
+
+See [ADR 003](docs/adr/003-sync-layer.md) for the full design, including what's
+still open (tombstone GC, retry backoff, nodeId provenance).
+
 ## Development
 
 ```sh
@@ -97,8 +149,11 @@ The local storage layer is implemented and tested (120 tests, enforced coverage,
 Encryption has its driver and key seam in place, but has not been verified on a device — the unit tests
 mock op-sqlite and stop at the adapter boundary.
 
-The remote sync half (mirroring to Postgres/RDS) is designed but not implemented. Design decisions live
-in [docs/adr](docs/adr): [realized index columns](docs/adr/001-realized-index-columns.md),
+Sync is implemented -- outbox, tombstones, hybrid logical clocks, conflict resolution and Postgres
+schema generation -- but has not been run against a real remote. Tombstone garbage collection and retry
+backoff are not done; see [ADR 003](docs/adr/003-sync-layer.md).
+
+Design decisions live in [docs/adr](docs/adr): [realized index columns](docs/adr/001-realized-index-columns.md),
 [at-rest encryption](docs/adr/002-at-rest-encryption.md), [sync](docs/adr/003-sync-layer.md).
 `CODE_REVIEW_AND_PLAN.md` has the original review and roadmap.
 

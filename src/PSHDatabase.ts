@@ -14,7 +14,7 @@ import { maybeLog, maybeError, maybeWarn, toSQLQueryable, toSQLWhereClause, asse
 import PSHEventsLight from './events/PSHEventsLight'
 import PSHOutbox from './sync/PSHOutbox'
 import PSHHybridClock from './sync/PSHHybridClock'
-import { PSHSyncConfig } from './sync/PSHSyncTypes'
+import { PSHSyncConfig, PSHChange } from './sync/PSHSyncTypes'
 
 
 export default class PSHDatabase {
@@ -105,6 +105,11 @@ export default class PSHDatabase {
 
   get dbName() {
     return this.sqlDb.name
+  }
+
+  /** Sync options this database was opened with, or undefined if sync is off. */
+  get syncConfig(): PSHSyncConfig | undefined {
+    return this.config.sync
   }
 
   col(name: string) {
@@ -410,6 +415,94 @@ export default class PSHDatabase {
     const sql = `INSERT INTO ${colName} (${allColumns.join(', ')}) VALUES (${new Array(allColumns.length).fill('?').join(', ')}) ON CONFLICT DO UPDATE SET ${onConflictKeys.map(k => `${k} = ?`).join(', ')}`
     const args = allValues.concat(onConflictValues)
     return { sql, args }
+  }
+
+  /**
+   * Applies a change that came from the remote, resolving it against local
+   * state. Returns true if it was applied, false if local state won.
+   *
+   * Crucially this does *not* enqueue the change back into the outbox. If it
+   * did, every pull would re-queue what it just received and push it straight
+   * back, and two synced devices would echo the same document at each other
+   * forever.
+   *
+   * The one exception is a resolver-produced merge: a change that is neither
+   * the remote's nor ours is a new version that exists nowhere else yet, so it
+   * does get queued -- otherwise the merge would be invisible to every other
+   * device.
+   */
+  async applyRemote(change: PSHChange): Promise<boolean> {
+    if (!this.outbox || !this.clock) {
+      throw new Error('PSHDatabase.applyRemote: sync is not enabled (set config.sync)')
+    }
+    assertSafeIdentifier(change.collection)
+    // Make sure the table (and its generated index columns) exist before
+    // writing into a collection this device has never touched locally.
+    await this.col(change.collection).initialize()
+
+    // Observe the remote clock first, so anything we mint afterwards sorts
+    // after what we've now seen -- this is what makes ordering causal rather
+    // than merely wall-clock.
+    this.clock.receive(change.hlc)
+    await this.persistClock()
+
+    const localRow = await this.sqlDb.get<{ json: string, hlc: string | null }>(
+      `SELECT json, hlc FROM ${change.collection} WHERE id = ?`, [change.id])
+    const tombstone = await this.outbox.tombstoneHlc(change.collection, change.id)
+
+    // Local state as a change, so the resolver sees both sides in one shape.
+    // A tombstone counts as local state -- that's what stops a stale remote
+    // upsert from resurrecting a document deleted here while offline.
+    const local: PSHChange | null = localRow
+      ? { collection: change.collection, id: change.id, op: 'upsert', hlc: localRow.hlc || '', json: localRow.json }
+      : tombstone
+        ? { collection: change.collection, id: change.id, op: 'delete', hlc: tombstone }
+        : null
+
+    const resolve = this.config.sync?.resolve
+    const winner = resolve
+      ? resolve({ collection: change.collection, id: change.id, local, remote: change, localHlc: local?.hlc ?? null })
+      : (PSHHybridClock.isNewer(change.hlc, local?.hlc) ? change : local!)
+
+    // Reference identity, deliberately: returning `local` unchanged is how a
+    // resolver says "keep what we have", and is the default when the remote
+    // version is older.
+    if (winner === local) {
+      maybeLog('PSHDatabase.applyRemote: local wins', change.collection, change.id)
+      return false
+    }
+
+    const isMerge = winner !== change
+    const statements: PSHDeferredWrite[] = []
+
+    if (winner.op === 'delete') {
+      statements.push({ sql: `DELETE FROM ${change.collection} WHERE id = ?`, args: [change.id] })
+      statements.push(this.outbox.toTombstone(change.collection, change.id, winner.hlc))
+    } else {
+      statements.push({
+        sql: `INSERT INTO ${change.collection} (id, json, date, hlc) VALUES (?, ?, ?, ?) ` +
+             `ON CONFLICT DO UPDATE SET json = ?, date = ?, hlc = ?`,
+        args: [change.id, winner.json, Date.now(), winner.hlc, winner.json, Date.now(), winner.hlc],
+      })
+      statements.push(this.outbox.toClearTombstone(change.collection, change.id))
+    }
+    if (isMerge) {
+      statements.push(this.outbox.toEnqueue(winner))
+    }
+
+    await this.sqlDb.transaction(tx => statements.forEach(({ sql, args }) => tx.executeSql(sql, args)))
+
+    // Notify live queries. A pulled change is just as real as a local one, so
+    // useFresh/onDoc/onQuery subscribers have to see it or the UI goes stale.
+    if (winner.op === 'delete') {
+      this.events.emit({ col: change.collection, id: change.id, type: 'delete', date: Date.now() })
+    } else {
+      this.events.emit({
+        col: change.collection, id: change.id, type: 'write', date: Date.now(),
+        data: winner.json ? JSON.parse(winner.json) : undefined,
+      })
+    }
+    return true
   }
 
   async tables(): Promise<string[]> {

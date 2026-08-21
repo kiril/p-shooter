@@ -20,9 +20,13 @@
 >   *not* FIPS-validated, so not CJIS-audit compliant; that trade-off is
 >   recorded in the ADR.
 >
-> Phase 5 (sync) is specified in [ADR 003](docs/adr/003-sync-layer.md) and not
-> yet implemented. The "Development plan" section below is kept as written for
-> historical context.
+> - **Phase 5 (sync) is implemented** -- outbox, tombstones, hybrid logical
+>   clocks, conflict resolution, and Postgres schema generation, per
+>   [ADR 003](docs/adr/003-sync-layer.md). Not yet run against a real remote;
+>   tombstone GC and retry backoff remain open.
+>
+> The "Development plan" section below is kept as written for historical
+> context.
 
 Scope: full `src/` (17 files, ~30KB), `package.json`, `tsconfig.json`, `jest.config.js`, `rollup.config.js`. `tests/` is empty — zero test files exist despite Jest being wired up. `src/sync/` is an empty directory — the remote-sync layer that's the actual stated purpose of the project (mirroring to RDS/Postgres) isn't implemented in this repo yet. No ESLint config file exists anywhere despite `eslint` being a devDependency and `package.json` defining a `lint` script — running `pnpm lint` today fails outright (ESLint 9 requires flat config).
 
