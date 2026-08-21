@@ -15,7 +15,7 @@ export const maybeWarn = (...args: any[]) => { if (_debug) console.warn(...args)
 // @typescript-eslint/switch-exhaustiveness-check (see eslint.config.js),
 // adding a new union member without adding a matching case now fails to
 // *compile*, not just lint.
-const assertNever = (x: never, context: string): never => {
+export const assertNever = (x: never, context: string): never => {
   throw new Error(`${context}: unhandled case ${JSON.stringify(x)}`)
 }
 
