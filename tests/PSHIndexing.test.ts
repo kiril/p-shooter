@@ -26,7 +26,7 @@ describe('PSHIndexing.toColumns / toIndex / toFieldName', () => {
     const spec = PSHIndexing.make({ path: 'email', unique: true, type: 'V16' })
     expect(spec.unique).toBe(true)
     expect(spec.fields).toEqual([{ path: 'email', type: 'V16' }])
-    expect(PSHIndexing.toColumns(spec)).toEqual([{ name: 'email', type: 'VARCHAR(16)' }])
+    expect(PSHIndexing.toColumns(spec)).toEqual([{ name: 'email', type: 'VARCHAR(16)', path: 'email' }])
   })
 
   it('defaults type to V32 when not given', () => {
@@ -38,8 +38,8 @@ describe('PSHIndexing.toColumns / toIndex / toFieldName', () => {
     const spec = PSHIndexing.make({ fields: [{ path: 'a.b' }, { path: 'c', type: 'INT' }], unique: true })
     expect(PSHIndexing.toFieldName(spec)).toBe('a__b___c')
     expect(PSHIndexing.toColumns(spec)).toEqual([
-      { name: 'a__b', type: 'VARCHAR(32)' },
-      { name: 'c', type: 'INTEGER' },
+      { name: 'a__b', type: 'VARCHAR(32)', path: 'a.b' },
+      { name: 'c', type: 'INTEGER', path: 'c' },
     ])
     expect(PSHIndexing.toIndex(spec, 'users')).toBe('a__b___c ON users (a__b, c)')
   })

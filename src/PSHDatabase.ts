@@ -1,4 +1,4 @@
-import { get, union, uniq } from 'underscore'
+import { union, uniq } from 'underscore'
 
 import SQLColumnInfo from './types/sqlite/SQLColumnInfo'
 
@@ -127,8 +127,21 @@ export default class PSHDatabase {
     return this.config && this.config.indices && this.config.indices[name] || []
   }
 
-  private async columns(name: string): Promise<PSHColumnDef[]> {
-    return this.sqlDb.query<SQLColumnInfo>(`PRAGMA table_info(${name})`).then(cols => cols.map(c => ({ name: c.name, type: c.type })))
+  /**
+   * `table_xinfo`, not `table_info`: generated columns are invisible to
+   * PRAGMA table_info. Since every index column here is a generated column,
+   * table_info would report them as missing and create() would try to re-add
+   * them on every single call -- silently, because `try()` swallows the
+   * resulting error.
+   *
+   * table_xinfo's `hidden` discriminates what kind of column it is:
+   *   0 = ordinary stored column
+   *   2 = VIRTUAL generated
+   *   3 = STORED generated
+   */
+  private async columns(name: string): Promise<Array<PSHColumnDef & { hidden: number }>> {
+    return this.sqlDb.query<SQLColumnInfo & { hidden?: number }>(`PRAGMA table_xinfo(${name})`)
+      .then(cols => cols.map(c => ({ name: c.name, type: c.type, hidden: Number(c.hidden ?? 0) })))
   }
 
   async create(colName: string) {
@@ -142,8 +155,39 @@ export default class PSHDatabase {
     const indexColumns = uniq(union(...indices.map(PSHIndexing.toColumns)), false, col => col.name)
     maybeLog('PSHDatabase.create', this.dbName, colName, 'existing columns', existingColumns.map(c => c.name))
     maybeLog('PSHDatabase.create', this.dbName, colName, 'to-index columns', indexColumns.map(c => c.name))
-    const addColumn = async (colDef: PSHColumnDef) => this.sqlDb.try(`ALTER TABLE ${colName} ADD COLUMN ${colDef.name} ${colDef.type}`)
-    await Promise.all(indexColumns.filter(colDef => !existingColumns.find(c => c.name === colDef.name)).map(addColumn))
+
+    const addColumn = async (colDef: PSHColumnDef) =>
+      this.sqlDb.try(`ALTER TABLE ${colName} ADD COLUMN ${PSHIndexing.toGeneratedColumnSQL(colDef)}`)
+
+    // Upgrade path. Before index columns were generated, they were ordinary
+    // stored columns that the write path populated by hand. On a database
+    // created by that version the column already exists, so the "is it
+    // missing?" check below would skip it -- but the write path no longer
+    // writes to it, so it would sit frozen at whatever it last held while the
+    // document kept changing underneath. The index would then quietly return
+    // wrong rows, which is worse than failing outright.
+    //
+    // So: find columns that exist as ordinary columns (hidden === 0) where a
+    // generated one is now expected, and replace them. The index has to go
+    // first -- SQLite refuses to drop a column an index still references
+    // ("error in index ... after drop column"). create() rebuilds the indexes
+    // at the end, so dropping them here is safe.
+    const stale = indexColumns.filter(colDef => {
+      const existing = existingColumns.find(c => c.name === colDef.name)
+      return existing && existing.hidden === 0
+    })
+    if (stale.length) {
+      maybeWarn('PSHDatabase.create', this.dbName, colName, 'migrating plain index columns to generated', stale.map(c => c.name))
+      await Promise.all(indices.map(ix => this.sqlDb.try(`DROP INDEX IF EXISTS ${PSHIndexing.toFieldName(ix)}`)))
+      for (const colDef of stale) {
+        await this.sqlDb.try(`ALTER TABLE ${colName} DROP COLUMN ${colDef.name}`)
+      }
+    }
+    const present = stale.length
+      ? existingColumns.filter(c => !stale.find(s2 => s2.name === c.name))
+      : existingColumns
+
+    await Promise.all(indexColumns.filter(colDef => !present.find(c => c.name === colDef.name)).map(addColumn))
     const UNQ = (ix: PSHIndexSpec) => ix.unique ? 'UNIQUE' : ''
     await Promise.all(indices.map(ix => this.sqlDb.run(`CREATE ${UNQ(ix)} INDEX IF NOT EXISTS ${PSHIndexing.toIndex(ix, colName)}`)))
   }
@@ -250,14 +294,17 @@ export default class PSHDatabase {
     const json = JSON.stringify({ ...rest, id })
     const now = Date.now()
     
-    const indices = this.indicesForCollection(colName)
-    const indexColumns = uniq(union(...indices.map(PSHIndexing.toColumns)), false, col => col.name)
-    const indexedColumnValues: unknown[] = indexColumns.map(c => get(ob, PSHIndexing.fieldToIndexPath(c.name).split('.')))
-    const allColumns = ['id', 'json', 'date'].concat(indexColumns.map(c => c.name))
-    const allValues = ([id, json, now] as unknown[]).concat(indexedColumnValues)
-    const onConflictKeys = ['json', 'date'].concat(indexColumns.map(c => c.name))
-    const onConflictValues = ([json, now] as unknown[]).concat(indexedColumnValues)
-    
+    // Only the three real columns are ever written. Index columns are SQLite
+    // generated columns computed from `json`, so there is nothing to extract
+    // here and nothing that can fall out of sync with the document -- and
+    // SQLite would reject the attempt anyway ("cannot INSERT into generated
+    // column"). This used to walk every declared index path with _.get and
+    // splice the values into both the INSERT and the ON CONFLICT clause.
+    const allColumns = ['id', 'json', 'date']
+    const allValues: unknown[] = [id, json, now]
+    const onConflictKeys = ['json', 'date']
+    const onConflictValues: unknown[] = [json, now]
+
     const sql = `INSERT INTO ${colName} (${allColumns.join(', ')}) VALUES (${new Array(allColumns.length).fill('?').join(', ')}) ON CONFLICT DO UPDATE SET ${onConflictKeys.map(k => `${k} = ?`).join(', ')}`
     const args = allValues.concat(onConflictValues)
     return { sql, args }

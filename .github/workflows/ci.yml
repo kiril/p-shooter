@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # tests/support/FakeSQLite.ts is built on node:sqlite (DatabaseSync),
+        # which landed in Node 22.5. 22.x is the floor; 24.x guards against
+        # the experimental node:sqlite API shifting under us on newer runtimes.
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.11.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm exec tsc --noEmit
+
+      # Enforces the coverageThreshold in jest.config.js (75% lines/statements/
+      # functions, 65% branches), so coverage can't silently regress to zero.
+      - name: Test
+        run: pnpm exec jest --coverage --ci
+
+      - name: Build
+        run: pnpm build

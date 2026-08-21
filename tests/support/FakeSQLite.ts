@@ -70,7 +70,9 @@ export default class FakeSQLite implements PSHSQLDriver {
   }
 
   async describe(tableName: string) {
-    const columns = await this.query<unknown>(`PRAGMA table_info(${tableName})`)
+    // Mirrors PSHSQLiteWrapper.describe -- table_xinfo, so generated index
+    // columns are visible here exactly as they are in the real driver.
+    const columns = await this.query<unknown>(`PRAGMA table_xinfo(${tableName})`)
     return { name: tableName, columns }
   }
 

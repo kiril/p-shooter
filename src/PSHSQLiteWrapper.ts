@@ -55,7 +55,11 @@ export default class PSHSQLiteWrapper {
   }
 
   async describe(tableName: string) {
-    const columns = await this.query<SQLColumnInfo>(`PRAGMA table_info(${tableName})`)
+    // table_xinfo rather than table_info: index columns are SQLite generated
+    // columns, and table_info doesn't report generated columns at all. Using
+    // it here would hide exactly the columns a caller asking "what does this
+    // table look like?" most needs to see.
+    const columns = await this.query<SQLColumnInfo>(`PRAGMA table_xinfo(${tableName})`)
     return {
       name: tableName,
       columns
