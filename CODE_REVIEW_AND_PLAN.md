@@ -1,5 +1,29 @@
 # p-shooter: Code Review & Development Plan
 
+> **Status (2026-08-21).** Phases 0–4 are done and on `main`. Findings #1–#10
+> are fixed, each with a regression test; the suite is at 102 tests with
+> coverage enforced in CI (lint, typecheck, test, build on Node 22/24).
+>
+> Two things changed shape after this document was written, and the decisions
+> live in ADRs rather than here:
+>
+> - **Index columns are now computed by SQLite** as `VIRTUAL` generated columns
+>   rather than destructured in application code on every write — see
+>   [ADR 001](docs/adr/001-realized-index-columns.md). This also fixed a bug
+>   this review missed: a promoted column added by `ALTER TABLE` is `NULL` on
+>   every pre-existing row and was never backfilled, so an index declared
+>   against a populated collection silently indexed none of it.
+> - **At-rest encryption** is planned via SQLCipher, which requires replacing
+>   `react-native-sqlite-2` (it links the system `libsqlite3` on iOS and cannot
+>   be given encryption hooks) — see
+>   [ADR 002](docs/adr/002-at-rest-encryption.md). Note this is deliberately
+>   *not* FIPS-validated, so not CJIS-audit compliant; that trade-off is
+>   recorded in the ADR.
+>
+> Phase 5 (sync) is specified in [ADR 003](docs/adr/003-sync-layer.md) and not
+> yet implemented. The "Development plan" section below is kept as written for
+> historical context.
+
 Scope: full `src/` (17 files, ~30KB), `package.json`, `tsconfig.json`, `jest.config.js`, `rollup.config.js`. `tests/` is empty — zero test files exist despite Jest being wired up. `src/sync/` is an empty directory — the remote-sync layer that's the actual stated purpose of the project (mirroring to RDS/Postgres) isn't implemented in this repo yet. No ESLint config file exists anywhere despite `eslint` being a devDependency and `package.json` defining a `lint` script — running `pnpm lint` today fails outright (ESLint 9 requires flat config).
 
 ## Architecture
