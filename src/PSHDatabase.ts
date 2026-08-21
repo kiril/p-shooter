@@ -17,7 +17,23 @@ import PSHEventsLight from './events/PSHEventsLight'
 export default class PSHDatabase {
   private static _promises: Record<string,Promise<PSHDatabase>> = {}
 
-  static async connect({ name, config }: { name: string, config?: PSHDatabaseConfig }) {
+  /**
+   * `driver` overrides how the backing store is opened. Omitted, it defaults
+   * to react-native-sqlite-2 via PSHSQLiteWrapper, which is what every
+   * existing caller gets.
+   *
+   * Supply it to open an *encrypted* database, which react-native-sqlite-2
+   * cannot do at all (it links the system libsqlite3 on iOS, which has no
+   * encryption hooks):
+   *
+   *     PSHDatabase.connect({
+   *       name: 'app',
+   *       driver: () => PSHOpSQLiteDriver.connect({ name: 'app.db', keyProvider }),
+   *     })
+   *
+   * See docs/adr/002-at-rest-encryption.md.
+   */
+  static async connect({ name, config, driver }: { name: string, config?: PSHDatabaseConfig, driver?: () => Promise<PSHSQLDriver> }) {
     let promise = this._promises[name]
     if (!promise) {
       this._promises[name] = promise = new Promise<PSHDatabase>((resolve, reject) => {
@@ -30,8 +46,10 @@ export default class PSHDatabase {
         // import here would mean simply importing PSHDatabase.ts -- which
         // forTesting() and everything else in this file needs to be able to
         // do under plain Jest/Node -- transitively fails.
-        import('./PSHSQLiteWrapper')
-          .then(({ default: PSHSQLiteWrapper }) => PSHSQLiteWrapper.connect(params))
+        const openDriver = driver
+          ? driver()
+          : import('./PSHSQLiteWrapper').then(({ default: PSHSQLiteWrapper }) => PSHSQLiteWrapper.connect(params))
+        openDriver
           .then(sqlDb => new PSHDatabase(sqlDb, config).initialize().then(resolve))
           .catch(e => {
             // Don't leave a rejected promise cached forever -- otherwise every

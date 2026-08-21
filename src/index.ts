@@ -7,4 +7,9 @@ export { PSHEventType, default as PSHEvent, PSHWrite, PSHDelete, PSHEventBatch }
 export { default as useFresh } from './hooks/useFresh'
 export type { default as PSHDatabaseQuery, PSHDatabaseQueryCondition, PSHDatabaseQueryOperand, PSHDatabaseQueryOperator, PSHDatabaseQueryValue } from './PSHDatabaseQuery'
 export type { default as PSHSQLDriver, PSHSQLTransactionHandle } from './PSHSQLDriver'
+export type { default as PSHKeyProvider } from './PSHKeyProvider'
+// Safe to re-export: PSHOpSQLiteDriver imports @op-engineering/op-sqlite lazily
+// inside connect(), so importing p-shooter does not require it to be installed.
+export { default as PSHOpSQLiteDriver } from './PSHOpSQLiteDriver'
+export type { PSHOpSQLiteOptions } from './PSHOpSQLiteDriver'
 export { setDebug } from './shared'

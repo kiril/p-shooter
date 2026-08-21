@@ -1,4 +1,6 @@
 import { freshDb } from './support/db'
+import FakeSQLite from './support/FakeSQLite'
+import PSHDatabase from '../src/PSHDatabase'
 import PSHIndexing from '../src/PSHIndexing'
 import Pea from '../src/Pea'
 
@@ -166,5 +168,36 @@ describe('PSHDatabase.connect failure caching', () => {
     const dbB = await freshDb()
     await dbA.col('users').save<User>({ id: 'u1', collection: 'users', email: 'a@b.com' })
     expect(await dbB.col('users').get('u1')).toBeNull()
+  })
+})
+
+describe('PSHDatabase.connect driver option', () => {
+  it('opens through a supplied driver factory instead of the native path', async () => {
+    // Without this hook the only way in is react-native-sqlite-2 via
+    // PSHSQLiteWrapper, which can't load outside a React Native runtime and
+    // can't be encrypted. Reaching the native import here would throw.
+    const driver = new FakeSQLite('injected.db')
+    const db = await PSHDatabase.connect({
+      name: 'injected-driver',
+      config: { indices: { users: [PSHIndexing.make({ path: 'age', type: 'INT' })] } },
+      driver: () => Promise.resolve(driver),
+    })
+    await db.col('users').save<User>({ id: 'u1', collection: 'users', email: 'a@b.com', age: 42 })
+    expect((await db.col('users').get<User>('u1'))?.age).toBe(42)
+
+    // and the generated index column is live on the injected driver
+    const rows = await driver.query<{ age: number }>('SELECT age FROM users WHERE id = ?', ['u1'])
+    expect(rows[0].age).toBe(42)
+  })
+
+  it('does not cache a failed connection, so a retry is possible', async () => {
+    let attempts = 0
+    const failing = () => {
+      attempts++
+      return Promise.reject(new Error('driver boom'))
+    }
+    await expect(PSHDatabase.connect({ name: 'retryable', driver: failing })).rejects.toThrow(/driver boom/)
+    await expect(PSHDatabase.connect({ name: 'retryable', driver: failing })).rejects.toThrow(/driver boom/)
+    expect(attempts).toBe(2)
   })
 })

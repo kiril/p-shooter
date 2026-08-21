@@ -1,6 +1,7 @@
 # ADR 002 — At-rest encryption via SQLCipher, with a biometry-gated key
 
-**Status:** Proposed — not implemented
+**Status:** Partially implemented — driver and key seam landed; SQLCipher build
+configuration and on-device verification outstanding.
 
 ## Context
 
@@ -40,9 +41,17 @@ encryption the blob would be protected while the index leaked its contents.
 2. **Cipher:** SQLCipher 4 defaults — AES-256-CBC with HMAC-SHA512 page
    authentication.
 3. **Key material:** a 256-bit random data encryption key (DEK), generated
-   on first open and never derived from a user secret. Passed as a raw key
-   (`PRAGMA key = "x'<64 hex>'"`) so SQLCipher skips its PBKDF2 step — the DEK
-   is already full-entropy, so stretching it buys nothing.
+   on first open and never derived from a user secret. Supplied in the raw-key
+   form `x'<64 hex>'`, which SQLCipher uses directly rather than stretching —
+   the DEK is already full-entropy, so PBKDF2 over it buys nothing.
+
+   *Correction to this ADR's first draft:* the key is **not** applied with
+   `PRAGMA key`. op-sqlite calls `sqlite3_key_v2()` directly
+   (`cpp/OPBridge.cpp`), passing the key as a counted buffer. This is strictly
+   better — it removes the SQL-injection shape a `PRAGMA key = '...'` string
+   would have — and it means the "PRAGMA key must be the first statement"
+   ordering constraint is handled inside op-sqlite rather than being ours to
+   enforce.
 4. **Key custody:** the DEK lives in the platform keystore, never in app
    storage and never written to JS-reachable state beyond the call that opens
    the database.
@@ -93,15 +102,47 @@ two would be a re-architecture, not a swap.
   security property and a genuine data-loss risk. An app that cannot tolerate
   it needs a second, separately-protected escrow copy of the DEK, which is a
   consumer decision, not ours.
-- `PRAGMA key` must be the first statement on a connection, before any other
-  SQL. This constrains driver initialization ordering.
+- **op-sqlite fails *open*, so the driver must fail closed.** The
+  `sqlite3_key_v2()` call sits behind `#ifdef OP_SQLITE_USE_SQLCIPHER`. In a
+  build without SQLCipher, `encryptionKey` is silently ignored and the database
+  opens in plaintext — no error, no warning, anywhere. Since SQLCipher is a
+  *compilation target* selected by the consuming app's own op-sqlite
+  configuration, it is entirely possible to ship a release believing the store
+  is encrypted when it is not.
+
+  `PSHOpSQLiteDriver.connect()` therefore checks `isSQLCipher()` and refuses to
+  open when a `keyProvider` was supplied but the build cannot honour it. A
+  security guarantee that fails open is worse than none, because nobody goes
+  looking for it. This is the single most important line in the driver and it
+  has a dedicated test.
 - Key rotation is `PRAGMA rekey`, which rewrites every page. Fine at these
   sizes; needs to be interruption-safe.
 - Native driver swap means the test seam becomes more valuable, not less:
   `FakeSQLite` (node:sqlite) stays unencrypted, so encryption needs its own
-  integration coverage on-device. Unit tests cannot cover it.
+  integration coverage on-device. Unit tests cannot cover the cipher itself —
+  they cover the adapter logic and the fail-closed guard, with op-sqlite mocked.
+- **Packaging.** `@op-engineering/op-sqlite` is an *optional* peer dependency,
+  imported lazily inside `connect()` and described by local structural types
+  rather than imported ones, so neither the barrel import nor the generated
+  `dist/index.d.ts` requires it to be installed. This surfaced a pre-existing
+  rollup bug: `external` listed only react/react-native, so every other
+  dependency — including both native-module wrappers — was being *inlined* into
+  the published bundle. Externals are now derived from package.json
+  (275KB → 48KB).
 - Encryption is at rest only. Sync payloads leave the device outside this
   boundary — see ADR 003.
+
+## Still outstanding
+
+- `react-native-sqlite-2` remains a hard `dependencies` entry, so a consumer
+  who wants *only* the encrypted op-sqlite path still gets it installed and
+  (in the bundled output, where `inlineDynamicImports` collapses the lazy
+  import) eagerly loaded. Making it a second optional peer would complete the
+  swap this ADR describes, at the cost of a breaking change for existing
+  consumers.
+- Nothing here has run on a device. The cipher, the Keychain/Keystore access
+  control, and the biometric prompt all need on-device verification; the unit
+  tests deliberately stop at the adapter boundary.
 
 ## Open questions
 
