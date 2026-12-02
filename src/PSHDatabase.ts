@@ -10,7 +10,7 @@ import PSHDeferredWrite from './PSHDeferredWrite'
 import PSHDatabaseQuery from './PSHDatabaseQuery'
 import PSHColumnDef from './PSHColumnDef'
 import Pea from './Pea'
-import { maybeLog, maybeError, maybeWarn, toSQLQueryable, toSQLWhereClause, assertSafeIdentifier } from './shared'
+import { maybeLog, maybeError, maybeWarn, toSQLQueryable, toSQLWhereClause, assertSafeIdentifier, PSHQueryFieldTypes } from './shared'
 import PSHEventsLight from './events/PSHEventsLight'
 import PSHOutbox from './sync/PSHOutbox'
 import PSHHybridClock from './sync/PSHHybridClock'
@@ -180,6 +180,22 @@ export default class PSHDatabase {
 
   private collectionsToInitialize(): string[] {
     return this.config && this.config.indices ? Object.keys(this.config.indices) : []
+  }
+
+  /**
+   * Declared SQL type for each promoted column of a collection, keyed by
+   * column name. Lets the in-memory query engine (matchesQuery, behind
+   * onQuery/useFresh) apply the same affinity SQLite gives those columns, so
+   * live queries and find() agree about the same document.
+   */
+  fieldTypes(colName: string): PSHQueryFieldTypes {
+    const types: PSHQueryFieldTypes = {}
+    for (const spec of this.indicesForCollection(colName)) {
+      for (const field of spec.fields) {
+        types[PSHIndexing.indexPathToField(field.path)] = field.type
+      }
+    }
+    return types
   }
 
   private indicesForCollection(name: string) {

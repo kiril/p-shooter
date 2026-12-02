@@ -1,4 +1,11 @@
-import SQLite, {
+// Type-only: erased at compile time, so importing this module does not pull in
+// the native package. The value import happens lazily in connect() below --
+// react-native-sqlite-2 is an *optional* peer dependency (a consumer using the
+// encrypted op-sqlite driver has no reason to install it), and a top-level
+// value import would make it mandatory for everyone. It would also be hoisted
+// to a static import of the bundle by rollup's inlineDynamicImports, which is
+// precisely what has to be avoided.
+import type {
   SQLError, SQLResultSet,
   SQLStatementCallback, SQLStatementErrorCallback, SQLTransaction,
   WebsqlDatabase
@@ -24,7 +31,8 @@ export default class PSHSQLiteWrapper {
     this.name = name
   }
 
-  static connect({ name, version, description, size }: SQLiteConnectionOptions): Promise<PSHSQLiteWrapper> {
+  static async connect({ name, version, description, size }: SQLiteConnectionOptions): Promise<PSHSQLiteWrapper> {
+    const SQLite = (await import('react-native-sqlite-2')).default
     return new Promise((resolve) => {
       const onConnect = (db: WebsqlDatabase) => resolve(new PSHSQLiteWrapper(db, name))
       size = typeof size === 'number' ? size : -1

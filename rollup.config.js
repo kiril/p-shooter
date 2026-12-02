@@ -42,7 +42,13 @@ export default [
     plugins: [
       resolve(),
       commonjs(),
-      typescript({ tsconfig: './tsconfig.json' })
+      // declaration/declarationMap off here: the third config below builds the
+      // public types with rollup-plugin-dts, and leaving these on made the
+      // typescript plugin ALSO emit dist/index.d.ts plus a per-module .d.ts and
+      // .d.ts.map for every source file. Two plugins writing the same
+      // dist/index.d.ts only worked because the dts config happens to run last,
+      // and the per-module files shipped as 50+ unused files in the tarball.
+      typescript({ tsconfig: './tsconfig.json', declaration: false, declarationMap: false })
     ]
   },
   // CommonJS build
@@ -58,7 +64,13 @@ export default [
     plugins: [
       resolve(),
       commonjs(),
-      typescript({ tsconfig: './tsconfig.json' })
+      // declaration/declarationMap off here: the third config below builds the
+      // public types with rollup-plugin-dts, and leaving these on made the
+      // typescript plugin ALSO emit dist/index.d.ts plus a per-module .d.ts and
+      // .d.ts.map for every source file. Two plugins writing the same
+      // dist/index.d.ts only worked because the dts config happens to run last,
+      // and the per-module files shipped as 50+ unused files in the tarball.
+      typescript({ tsconfig: './tsconfig.json', declaration: false, declarationMap: false })
     ]
   },
   // Type definitions

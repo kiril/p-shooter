@@ -134,12 +134,14 @@ two would be a re-architecture, not a swap.
 
 ## Still outstanding
 
-- `react-native-sqlite-2` remains a hard `dependencies` entry, so a consumer
-  who wants *only* the encrypted op-sqlite path still gets it installed and
-  (in the bundled output, where `inlineDynamicImports` collapses the lazy
-  import) eagerly loaded. Making it a second optional peer would complete the
-  swap this ADR describes, at the cost of a breaking change for existing
-  consumers.
+- ~~`react-native-sqlite-2` remains a hard `dependencies` entry~~ **Done in
+  0.2.0.** Both drivers are optional peers now. `PSHSQLiteWrapper` loads the
+  native module with a dynamic `import()` inside `connect()` and takes its
+  types with `import type`, so nothing is statically imported and the bundled
+  output keeps the import dynamic (verified against `dist/`) rather than
+  letting `inlineDynamicImports` hoist it. This took the production dependency
+  tree from 28 advisories to zero — they all arrived via
+  `react-native-sqlite-2` → `websql` → `sqlite3` → `node-gyp` → `tar`.
 - Nothing here has run on a device. The cipher, the Keychain/Keystore access
   control, and the biometric prompt all need on-device verification; the unit
   tests deliberately stop at the adapter boundary.

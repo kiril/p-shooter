@@ -14,9 +14,6 @@ importers:
       eventemitter3:
         specifier: ^5.0.1
         version: 5.0.4
-      react-native-sqlite-2:
-        specifier: ^3.6.2
-        version: 3.6.3(react-native@0.80.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))
       react-native-uuid:
         specifier: ^2.0.3
         version: 2.0.4
@@ -78,6 +75,9 @@ importers:
       react-native:
         specifier: ^0.80.2
         version: 0.80.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8)
+      react-native-sqlite-2:
+        specifier: ^3.6.3
+        version: 3.6.3(react-native@0.80.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8))
       react-test-renderer:
         specifier: ^19.1.1
         version: 19.2.8(react@19.2.8)

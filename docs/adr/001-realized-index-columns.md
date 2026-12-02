@@ -70,11 +70,21 @@ SQLCipher.
 
 ## Open questions
 
-1. Which engine is authoritative when SQL affinity and JS strict equality
-   disagree? Options: coerce in `matchesQuery` to match SQLite's rules; or
-   validate on write and reject documents whose value doesn't match the
-   declared index type. The second is stricter and probably kinder, but it is
-   a breaking change for existing callers.
+1. ~~Which engine is authoritative when SQL affinity and JS strict equality
+   disagree?~~ **Resolved in 0.2.0: SQL is authoritative**, and `matchesQuery`
+   mirrors it. It now applies the declared column type's affinity to both sides
+   of a comparison (passed down as `fieldTypes` from the collection's index
+   declarations), matching SQLite's rule that text converts to a number only
+   when the conversion is lossless.
+
+   Investigating this turned up a second, worse divergence that this ADR
+   missed: queries are keyed by *column* name, so a nested index reads as
+   `address__geo__lat`, and `matchesQuery` did a flat property lookup for that
+   name on a document that has `address.geo.lat` nested. It could never match,
+   so **every live query on a nested index silently fired nothing** while the
+   identical `find()` worked. `matchesQuery` now decodes the column name back
+   to a document path, preferring a literal property of that name when one
+   exists, since the encoding cannot distinguish the two.
 2. Should a changed index *declaration* (same path, different declared type)
    trigger the same rebuild path as the plain→generated migration? Today only
    `hidden === 0` triggers it, so a type change is silently ignored.

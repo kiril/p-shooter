@@ -15,8 +15,18 @@ retroactively indexes rows that already exist. See
 pnpm add p-shooter
 ```
 
-`react` and `react-native` are peer dependencies — install matching versions in your app.
-`@op-engineering/op-sqlite` is an *optional* peer, needed only for the encrypted driver below.
+Then install a SQLite driver — p-shooter doesn't bundle one, so you pick:
+
+```sh
+pnpm add react-native-sqlite-2          # unencrypted
+```
+
+```sh
+pnpm add @op-engineering/op-sqlite      # encrypted (SQLCipher) -- see below
+```
+
+Both are optional peer dependencies and neither is statically imported, so the one you don't install is
+never loaded. `react` and `react-native` are peer dependencies too — install matching versions.
 
 ## Usage
 

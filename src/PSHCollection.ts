@@ -191,6 +191,9 @@ export default class PSHCollection {
   onQuery<Object extends Pea=Pea>(query: PSHDatabaseQuery, call: (results: Object[]) => void|Promise<void>, onError?: (error: unknown) => void): () => void {
     maybeLog('PSHCollection.onQuery', this.qualifiedName, query)
     const includedKeys = new Set<string>()
+    // Declared types for this collection's promoted columns, so the in-memory
+    // match below reaches the same verdict as the SQL in find().
+    const fieldTypes = this.db.fieldTypes(this.name)
     const deliver = (results: Object[]) => {
       Promise.resolve(call(results)).catch(error => {
         maybeError('PSHCollection.onQuery callback error:', error)
@@ -211,11 +214,11 @@ export default class PSHCollection {
         if (event.data) {
           if (includedKeys.has(event.data.id)) {
             requery = true
-            if (!matchesQuery(event.data, query)) {
+            if (!matchesQuery(event.data, query, fieldTypes)) {
               includedKeys.delete(event.data.id)
             }
           } else {
-            if (matchesQuery(event.data, query)) {
+            if (matchesQuery(event.data, query, fieldTypes)) {
               requery = true
               includedKeys.add(event.data.id)
             }

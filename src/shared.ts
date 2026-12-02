@@ -111,14 +111,103 @@ export function toSQLQueryable(colName: string, query: PSHDatabaseQuery): PSHSQL
   return [sql, args]
 }
 
-export const matchesQuery = <Object extends Pea=Pea>(object: Object|undefined, query: PSHDatabaseQuery): boolean => {
+
+/**
+ * Declared SQL type per promoted column, so the in-memory query engine can
+ * apply the same affinity SQLite does. Built from the collection's index
+ * declarations -- see PSHDatabase.fieldTypes().
+ */
+export interface PSHQueryFieldTypes { [column: string]: PSHDataType }
+
+/**
+ * Reads the value a query key refers to out of a document.
+ *
+ * Queries are keyed by *column* name, so a nested index reads as
+ * `address__geo__lat` -- but the document has `address.geo.lat` nested. A
+ * plain property lookup therefore finds nothing, and before this every live
+ * query on a nested index silently matched nothing at all while the identical
+ * find() worked, because find() goes to SQL where the column does exist.
+ *
+ * The direct property wins when present: a document is entitled to a field
+ * literally named `a__b`, and the encoding can't tell the two apart.
+ *
+ * Decoded inline rather than via PSHIndexing.fieldToIndexPath to avoid an
+ * import cycle (PSHIndexing imports this module).
+ */
+const resolveField = (object: Record<string, unknown>, key: string): unknown => {
+  if (Object.prototype.hasOwnProperty.call(object, key)) return object[key]
+  if (!key.includes('__')) return undefined
+  let current: unknown = object
+  for (const segment of key.split('__')) {
+    if (current === null || typeof current !== 'object') return undefined
+    current = (current as Record<string, unknown>)[segment]
+  }
+  return current
+}
+
+/**
+ * Mirrors SQLite column affinity in JS.
+ *
+ * A promoted column carries its declared type's affinity, so SQLite stores a
+ * JSON `"5"` in an INT column as the integer 5 and matches `age = 5`. Strict
+ * `===` in JS says otherwise, and the two engines then disagree about the same
+ * document. Applied to both sides of a comparison, as SQLite applies affinity
+ * to the column and its operand.
+ */
+const applyAffinity = (value: unknown, type?: PSHDataType): unknown => {
+  if (value === null || value === undefined || !type) return value
+  switch (type) {
+    case 'INT':
+    case 'BOOLEAN':
+    case 'REAL': {
+      if (typeof value === 'boolean') return value ? 1 : 0
+      if (typeof value === 'string') {
+        // SQLite converts text to a number only when the conversion is
+        // lossless; 'abc' stays text and does not compare equal to 0.
+        const numeric = Number(value)
+        return value.trim() !== '' && Number.isFinite(numeric) ? numeric : value
+      }
+      return value
+    }
+    case 'V8':
+    case 'V16':
+    case 'V32':
+    case 'TEXT': {
+      if (typeof value === 'number') return String(value)
+      if (typeof value === 'boolean') return value ? '1' : '0'
+      return value
+    }
+    case 'BLOB':
+      return value
+    default:
+      return assertNever(type, 'applyAffinity')
+  }
+}
+
+/**
+ * The in-memory half of querying, used by onQuery/useFresh to decide whether a
+ * written document belongs in a live result set.
+ *
+ * It has to agree with the SQL that find() runs, because a document find()
+ * returns but this rejects is a document the subscriber silently never sees.
+ * `fieldTypes` is what lets it agree: without the declared types it cannot
+ * apply SQLite's column affinity and the two engines diverge on any value
+ * whose JSON type differs from its column's.
+ */
+export const matchesQuery = <Object extends Pea=Pea>(object: Object|undefined, query: PSHDatabaseQuery, fieldTypes?: PSHQueryFieldTypes): boolean => {
   if (!object) return false
   return Object.entries(query).every(([queryKey, queryValue]) => {
-    const objectValue = object[queryKey as keyof Object] as PSHDatabaseQueryValue|undefined
+    const type = fieldTypes?.[queryKey]
+    const raw = resolveField(object as unknown as Record<string, unknown>, queryKey)
+    const objectValue = applyAffinity(raw, type) as PSHDatabaseQueryValue|undefined
+    const coerce = (v: unknown) => applyAffinity(v, type)
     if (!isArray(queryValue)) {
-      return objectValue === queryValue
+      return objectValue === coerce(queryValue)
     }
-    const [operator, queryOperand] = queryValue as [PSHDatabaseQueryOperator, PSHDatabaseQueryOperand]
+    const [operator, rawOperand] = queryValue as [PSHDatabaseQueryOperator, PSHDatabaseQueryOperand]
+    const queryOperand = (isArray(rawOperand)
+      ? (rawOperand as unknown[]).map(coerce)
+      : coerce(rawOperand)) as PSHDatabaseQueryOperand
     switch (operator) {
       case '=': return objectValue === queryOperand
       case '>': return (objectValue as number) > (queryOperand as number)
