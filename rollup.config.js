@@ -81,5 +81,31 @@ export default [
       format: 'esm'
     },
     plugins: [dts()]
+  },
+  // `p-shooter/node`: the Node/Electron driver. A separate bundle so that the
+  // main entry never mentions its native module -- Metro resolves dynamic
+  // import() targets at build time, whether or not they ever run.
+  {
+    input: 'src/node.ts',
+    external,
+    output: {
+      file: 'dist/node.cjs.js',
+      format: 'cjs',
+      sourcemap: true,
+      inlineDynamicImports: true
+    },
+    plugins: [
+      resolve(),
+      commonjs(),
+      typescript({ tsconfig: './tsconfig.json', declaration: false, declarationMap: false })
+    ]
+  },
+  {
+    input: 'src/node.ts',
+    output: {
+      file: 'dist/node.d.ts',
+      format: 'esm'
+    },
+    plugins: [dts()]
   }
 ];

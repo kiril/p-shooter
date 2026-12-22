@@ -77,8 +77,8 @@ encryption the blob would be protected while the index leaked its contents.
 
 ## Explicitly out of scope: FIPS validation
 
-CJIS requires a **FIPS 140-2/3 validated** cryptographic module, which is a
-stronger claim than "uses AES-256". SQLCipher Community is built on
+Some regimes, CJIS among them, call for **FIPS 140-2/3 validated** cryptographic
+modules, which is a stronger claim than "uses AES-256". SQLCipher Community is built on
 non-validated OpenSSL, so **this design is deliberately not CJIS-audit
 compliant.** It is strong, conventional cryptography; it is not validated
 cryptography, and we should not describe it as CJIS-compliant anywhere
@@ -93,6 +93,22 @@ Reaching a validated posture later means one of:
 
 Structuring key custody behind `PSHKeyProvider` keeps option one cheap. Option
 two would be a re-architecture, not a swap.
+
+## Node and Electron
+
+`PSHBetterSQLiteDriver` applies the same decision off mobile, over
+`better-sqlite3-multiple-ciphers`: SQLCipher 4 format, a `PSHKeyProvider`, and
+the same fail-closed rule. That package's cipher is a separate implementation
+(SQLite3 Multiple Ciphers), equally not FIPS validated.
+
+- SQLite ignores pragmas it doesn't know, so this one could fail open too. The
+  driver reads `PRAGMA cipher` back before it sets the key.
+- Keying never reports a wrong key. The driver reads `sqlite_master` before
+  `connect()` returns, so a wrong key fails there and not on the first query.
+- It lives in its own entry point, `p-shooter/node`. Metro resolves dynamic
+  `import()` targets at build time, so naming a Node native module in the main
+  bundle would break React Native builds that don't install it.
+- It loads in plain Node, so its tests run the real cipher.
 
 ## Consequences
 

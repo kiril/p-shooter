@@ -28,6 +28,7 @@ module.exports = {
     '!src/PSHSQLiteWrapper.ts',
     // Pure re-export manifest, no logic of its own to cover.
     '!src/index.ts',
+    '!src/node.ts',
   ],
   coverageThreshold: {
     global: {
