@@ -59,6 +59,8 @@ export default class PSHOpSQLiteDriver implements PSHSQLDriver {
   readonly name: string
   private readonly db: OpDB
   readonly encrypted: boolean
+  /** Settles when everything asked of the connection so far is done. */
+  private idle: Promise<unknown> = Promise.resolve()
 
   private constructor(db: OpDB, name: string, encrypted: boolean) {
     this.db = db
@@ -104,9 +106,20 @@ export default class PSHOpSQLiteDriver implements PSHSQLDriver {
     return new PSHOpSQLiteDriver(db, name, Boolean(encryptionKey))
   }
 
+  /**
+   * Runs `work` once everything before it has settled. op-sqlite queues its
+   * transactions behind each other, but not plain execute() calls, which can
+   * therefore land inside an open transaction (see PSHSQLDriver).
+   */
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.idle.then(work)
+    this.idle = result.catch(() => undefined) // the caller handles it; the queue moves on
+    return result
+  }
+
   async query<T>(sql: string, args?: Array<unknown>): Promise<T[]> {
     try {
-      const res = await this.db.execute(sql, args || [])
+      const res = await this.enqueue(() => this.db.execute(sql, args || []))
       return (res.rows || []) as T[]
     } catch (e) {
       maybeError('PSHOpSQLiteDriver.query/error', sql, e)
@@ -123,7 +136,7 @@ export default class PSHOpSQLiteDriver implements PSHSQLDriver {
 
   async run(sql: string, args?: Array<unknown>): Promise<OpQueryResult> {
     try {
-      return await this.db.execute(sql, args || [])
+      return await this.enqueue(() => this.db.execute(sql, args || []))
     } catch (e) {
       maybeError('PSHOpSQLiteDriver.run/error', sql, e)
       throw e
@@ -137,7 +150,7 @@ export default class PSHOpSQLiteDriver implements PSHSQLDriver {
    */
   async try(sql: string): Promise<boolean> {
     try {
-      await this.db.execute(sql)
+      await this.enqueue(() => this.db.execute(sql))
       return true
     } catch (e) {
       const message = `${e}`
@@ -176,7 +189,7 @@ export default class PSHOpSQLiteDriver implements PSHSQLDriver {
   }
 
   async transaction(callback: (tx: PSHSQLTransactionHandle) => void): Promise<void> {
-    await this.db.transaction(async (tx: OpTransaction) => {
+    await this.enqueue(() => this.db.transaction(async (tx: OpTransaction) => {
       // PSHSQLTransactionHandle.executeSql is synchronous and returns nothing
       // (it follows the WebSQL shape react-native-sqlite-2 exposes), while
       // op-sqlite's tx.execute is async. So collect the statements the
@@ -195,7 +208,7 @@ export default class PSHOpSQLiteDriver implements PSHSQLDriver {
       for (const { sql, args } of statements) {
         await tx.execute(sql, args)
       }
-    })
+    }))
   }
 
   close() {

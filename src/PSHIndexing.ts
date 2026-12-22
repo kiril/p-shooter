@@ -9,7 +9,18 @@ import { dataTypeToColumnType, PSHDataType } from './shared'
 const indexPathToField = (path: string) => path.replaceAll('.', '__')
 const fieldToIndexPath = (field: string) => field.replaceAll('__', '.')
 const toFieldName = (ix: PSHIndexSpec): string => ix.fields.map(({ path }) => indexPathToField(path)).join('___')
-const toIndex = (ix: PSHIndexSpec, colName: string): string => `${toFieldName(ix)} ON ${colName} (${ix.fields.map(ip => indexPathToField(ip.path)).join(', ')})`
+
+// An index's name, quoted: "users(email)", or "users(email) unique". It has to carry the collection,
+// because SQLite (per database) and Postgres (per schema) keep one namespace
+// for all indexes. Named by field alone, as they used to be, two collections
+// indexing the same field asked for the same name, and CREATE INDEX IF NOT
+// EXISTS silently skipped the second -- leaving a `unique` one unenforced.
+// Parentheses and commas can't occur in an identifier, so no two distinct
+// (collection, fields) pairs share a name, and none can match a table's.
+// Uniqueness is part of the name for the same reason: otherwise turning it on
+// for an index that already exists would be skipped too.
+const toIndexName = (ix: PSHIndexSpec, colName: string): string => `"${colName}(${ix.fields.map(({ path }) => indexPathToField(path)).join(',')})${ix.unique ? ' unique' : ''}"`
+const toIndex = (ix: PSHIndexSpec, colName: string): string => `${toIndexName(ix, colName)} ON ${colName} (${ix.fields.map(ip => indexPathToField(ip.path)).join(', ')})`
 const toColumns = (ix: PSHIndexSpec): PSHColumnDef[] => ix.fields.map(({ path, type }) => ({ name: indexPathToField(path), type: dataTypeToColumnType(type), path }))
 
 // SQLite JSON path for a dot path: "address.geo.lat" -> "$.address.geo.lat".
@@ -111,6 +122,7 @@ export default {
   indexPathToField,
   fieldToIndexPath,
   toFieldName,
+  toIndexName,
   toIndex,
   toColumns,
   toJsonPath,

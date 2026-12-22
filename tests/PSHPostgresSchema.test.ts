@@ -76,8 +76,8 @@ describe('PSHPostgresSchema.schemaFor', () => {
     expect(statements[0]).toContain('CREATE TABLE IF NOT EXISTS users')
     expect(statements[1]).toContain('ADD COLUMN IF NOT EXISTS email')
     expect(statements[2]).toContain('ADD COLUMN IF NOT EXISTS address__geo__lat')
-    expect(statements[3]).toBe('CREATE UNIQUE INDEX IF NOT EXISTS email ON users (email)')
-    expect(statements[4]).toBe('CREATE INDEX IF NOT EXISTS address__geo__lat ON users (address__geo__lat)')
+    expect(statements[3]).toBe('CREATE UNIQUE INDEX IF NOT EXISTS "users(email) unique" ON users (email)')
+    expect(statements[4]).toBe('CREATE INDEX IF NOT EXISTS "users(address__geo__lat)" ON users (address__geo__lat)')
   })
 
   it('does not add the same column twice when two indexes share a field', () => {
@@ -95,7 +95,7 @@ describe('PSHPostgresSchema.schemaFor', () => {
       PSHIndexing.make({ fields: [{ path: 'a.b' }, { path: 'c', type: 'INT' }], unique: true }),
     ])
     expect(statements[statements.length - 1]).toBe(
-      'CREATE UNIQUE INDEX IF NOT EXISTS a__b___c ON users (a__b, c)')
+      'CREATE UNIQUE INDEX IF NOT EXISTS "users(a__b,c) unique" ON users (a__b, c)')
   })
 
   it('emits just the table when no indexes are declared', () => {

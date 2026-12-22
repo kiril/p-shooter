@@ -99,10 +99,9 @@ const addColumnSQL = (collection: string, path: string, type: PSHDataType): stri
 
 const indexSQL = (spec: PSHIndexSpec, collection: string): string => {
   assertSafeIdentifier(collection)
-  const name = PSHIndexing.toFieldName(spec)
   const columns = spec.fields.map(f => PSHIndexing.indexPathToField(f.path)).join(', ')
   const unique = spec.unique ? 'UNIQUE ' : ''
-  return `CREATE ${unique}INDEX IF NOT EXISTS ${name} ON ${collection} (${columns})`
+  return `CREATE ${unique}INDEX IF NOT EXISTS ${PSHIndexing.toIndexName(spec, collection)} ON ${collection} (${columns})`
 }
 
 /**

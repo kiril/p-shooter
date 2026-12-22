@@ -41,6 +41,6 @@ describe('PSHIndexing.toColumns / toIndex / toFieldName', () => {
       { name: 'a__b', type: 'VARCHAR(32)', path: 'a.b' },
       { name: 'c', type: 'INTEGER', path: 'c' },
     ])
-    expect(PSHIndexing.toIndex(spec, 'users')).toBe('a__b___c ON users (a__b, c)')
+    expect(PSHIndexing.toIndex(spec, 'users')).toBe('"users(a__b,c) unique" ON users (a__b, c)')
   })
 })

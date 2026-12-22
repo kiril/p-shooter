@@ -260,7 +260,7 @@ export default class PSHDatabase {
     })
     if (stale.length) {
       maybeWarn('PSHDatabase.create', this.dbName, colName, 'migrating plain index columns to generated', stale.map(c => c.name))
-      await Promise.all(indices.map(ix => this.sqlDb.try(`DROP INDEX IF EXISTS ${PSHIndexing.toFieldName(ix)}`)))
+      await this.dropSupersededIndexes(colName, indices)
       for (const colDef of stale) {
         await this.sqlDb.try(`ALTER TABLE ${colName} DROP COLUMN ${colDef.name}`)
       }
@@ -272,6 +272,28 @@ export default class PSHDatabase {
     await Promise.all(indexColumns.filter(colDef => !present.find(c => c.name === colDef.name)).map(addColumn))
     const UNQ = (ix: PSHIndexSpec) => ix.unique ? 'UNIQUE' : ''
     await Promise.all(indices.map(ix => this.sqlDb.run(`CREATE ${UNQ(ix)} INDEX IF NOT EXISTS ${PSHIndexing.toIndex(ix, colName)}`)))
+    // Only now that the replacements exist: if one can't be built, the
+    // database keeps the indexes it had.
+    await this.dropSupersededIndexes(colName, indices)
+  }
+
+  /**
+   * Drops indexes that the declared ones replace: those an earlier version
+   * named by field alone (see PSHIndexing.toIndexName), and those whose
+   * `unique` has since been switched. Only on this collection's own table: an
+   * old name may belong to another collection, which drops it itself once it
+   * has its replacement.
+   */
+  private async dropSupersededIndexes(colName: string, indices: PSHIndexSpec[]) {
+    if (!indices.length) return
+    const unquoted = (ix: PSHIndexSpec) => PSHIndexing.toIndexName(ix, colName).slice(1, -1)
+    const superseded = new Set(indices.flatMap(ix => [PSHIndexing.toFieldName(ix), unquoted({ ...ix, unique: !ix.unique })]))
+    indices.forEach(ix => superseded.delete(unquoted(ix))) // declared both ways: keep both
+    const existing = await this.sqlDb.query<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE`, [colName])
+    for (const { name } of existing.filter(ix => superseded.has(ix.name))) {
+      await this.sqlDb.run(`DROP INDEX IF EXISTS "${name}"`)
+    }
   }
 
   async drop(colName: string) {
@@ -280,11 +302,11 @@ export default class PSHDatabase {
 
   async all<Data extends Pea>(colName: string): Promise<Data[]> {
     const allJson = await this.sqlDb.query<Wrapped>(`SELECT id, json, date FROM ${colName}`)
-    return allJson.map(unwrap<Data>).filter(x => !!x)
+    return allJson.map(row => unwrap<Data>(colName, row)).filter(x => !!x)
   }
   
   async get<Data extends Pea>(colName: string, id: string): Promise<Data|null> {
-    return this.sqlDb.get<Wrapped>(`SELECT id, json, date FROM ${colName} WHERE id = ?`, [id]).then(x => x ? unwrap<Data>(x) : null)
+    return this.sqlDb.get<Wrapped>(`SELECT id, json, date FROM ${colName} WHERE id = ?`, [id]).then(x => x ? unwrap<Data>(colName, x) : null)
   }
 
   async explain(colName: string, query: PSHDatabaseQuery) {
@@ -303,7 +325,7 @@ export default class PSHDatabase {
    */
   async findOne<Data extends Pea>(colName: string, query: PSHDatabaseQuery): Promise<Data|null> {
     const [sql, args] = toSQLQueryable(colName, query)
-    return this.sqlDb.get<Wrapped>(sql, args).then(x => x ? unwrap<Data>(x) : null).catch(e => { maybeError('PSHDatabase.findOne/error', sql, e); throw e })
+    return this.sqlDb.get<Wrapped>(sql, args).then(x => x ? unwrap<Data>(colName, x) : null).catch(e => { maybeError('PSHDatabase.findOne/error', sql, e); throw e })
   }
 
   /**
@@ -314,7 +336,7 @@ export default class PSHDatabase {
   async dedupe<Data extends Pea>(colName: string, query: PSHDatabaseQuery): Promise<Data|null> {
     const [sql, args] = toSQLQueryable(colName, query)
     const matches = await this.sqlDb.query<Wrapped>(sql, args)
-      .then(rs => rs.map(unwrap<Data>))
+      .then(rs => rs.map(row => unwrap<Data>(colName, row)))
       .catch(e => { maybeError('PSHDatabase.dedupe/error(query)', sql, e); throw e })
     if (matches.length > 1) {
       maybeWarn('PSHDatabase.dedupe removing', matches.length - 1, 'dupes for', colName, query)
@@ -326,7 +348,7 @@ export default class PSHDatabase {
   async find<Data extends Pea>(colName: string, query: PSHDatabaseQuery): Promise<Data[]> {
     const [sql, args] = toSQLQueryable(colName, query)
     // log('PSHDatabase.find', sql, args)
-    return this.sqlDb.query<Wrapped>(sql, args).then(res => res.map(unwrap<Data>)).catch(e => { maybeError('PSHDatabase.find/error', sql, e); throw e })
+    return this.sqlDb.query<Wrapped>(sql, args).then(res => res.map(row => unwrap<Data>(colName, row))).catch(e => { maybeError('PSHDatabase.find/error', sql, e); throw e })
   }
 
   async dateSaved(colName: string, id: string) {
@@ -428,9 +450,12 @@ export default class PSHDatabase {
    * Empties a collection on this device only. Unlike delete()/deleteOne(),
    * this is never synced, even with sync on: it is for clearing a local cache,
    * and must not become a remote delete of every document in it.
+   *
+   * Throws if the delete fails: a caller clearing data has to know it is still
+   * there.
    */
   async wipe(colName: string) {
-    await this.sqlDb.try(`DELETE FROM ${colName}`)
+    await this.sqlDb.run(`DELETE FROM ${colName}`)
   }
 
   /**
@@ -597,12 +622,14 @@ const toJson = <Data extends Pea>(ob: Data, id: string): string => {
   return JSON.stringify({ ...rest, id })
 }
 
-const unwrap = <Data extends Pea>(wrapper: Wrapped): Data => {
+const unwrap = <Data extends Pea>(colName: string, wrapper: Wrapped): Data => {
   if (!wrapper.id) {
     // A row with no id is a corrupt row, not something to paper over with a
     // placeholder value -- silently returning a fabricated id would let bad
     // data flow back out and get re-saved/re-synced downstream.
-    throw new Error(`PSHDatabase.unwrap: row has no id (${wrapper.json})`)
+    // The message leaves out the document: errors end up in logs and crash
+    // reports, where its content doesn't belong.
+    throw new Error(`PSHDatabase.unwrap: row has no id in ${colName}`)
   }
   return { ...JSON.parse(wrapper.json), saved: wrapper.date, id: wrapper.id } as Data
 }

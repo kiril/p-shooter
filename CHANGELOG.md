@@ -24,6 +24,24 @@
 - **`sync()` pulled only one page** and reported success with changes still
   waiting. It now pulls until the remote is drained.
 
+- **Collections indexing the same field shared one index.** Index names didn't
+  include the collection, so only the first was created. The others ran without
+  an index, and a `unique` one was never enforced. Names are now
+  `"users(email)"` or `"users(email) unique"`, in the Postgres DDL too, so
+  switching `unique` on an existing index takes effect as well.
+
+  Existing SQLite databases are migrated on first open. If a collection already
+  holds duplicates that its unique index should have refused, `connect()` now
+  fails with a UNIQUE error. To repair it, connect with that index declared not
+  unique, remove the duplicates with `db.dedupe()`, and connect again. An existing
+  Postgres schema gets the new indexes and keeps the old ones, which you can
+  drop.
+- **`wipe()` reported success when its delete failed.** It now throws.
+- **A write could be lost with op-sqlite.** One made while a transaction was
+  open could run inside it, and be rolled back with it after `save()` had
+  already resolved. The driver now holds it back until the transaction ends.
+- The error for a row with no id no longer contains the document.
+
 ### Changed
 
 - package.json has an `exports` map. `p-shooter`, `p-shooter/node` and
