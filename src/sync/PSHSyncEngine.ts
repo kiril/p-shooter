@@ -111,32 +111,45 @@ export default class PSHSyncEngine {
   }
 
   /**
-   * Fetches remote changes and applies each against local state.
+   * Fetches remote changes page by page and applies each against local state,
+   * until the remote has nothing more (see PSHSyncTransport.pull).
    *
-   * The cursor advances only after every change in the page has been applied,
+   * The cursor advances only after every change in a page has been applied,
    * so an interruption re-fetches the page rather than skipping it. That makes
    * pull at-least-once, which is safe here because applying a change is
    * idempotent: resolution compares versions, so re-applying the same change
    * is a no-op the second time.
    */
   async pull(): Promise<{ applied: number, skipped: number }> {
-    const cursor = await this.outbox.getCursor()
-    const { changes, cursor: next } = await this.transport.pull(cursor)
-
     let applied = 0
     let skipped = 0
-    for (const change of changes) {
-      if (await this.db.applyRemote(change)) {
-        applied++
-      } else {
-        skipped++
+    let cursor = await this.outbox.getCursor()
+    for (;;) {
+      const { changes, cursor: next, hasMore } = await this.transport.pull(cursor)
+
+      for (const change of changes) {
+        if (await this.db.applyRemote(change)) {
+          applied++
+        } else {
+          skipped++
+        }
+      }
+
+      const advanced = Boolean(next) && next !== cursor
+      if (advanced) {
+        await this.outbox.setCursor(next)
+        cursor = next
+      }
+      maybeLog('PSHSyncEngine.pull', { received: changes.length, applied, skipped, cursor, hasMore })
+
+      if (hasMore && !advanced) {
+        // Asking again would fetch this same page forever, and stopping quietly
+        // would report a partial pull as a complete one.
+        throw new Error('PSHSyncEngine.pull: transport reported hasMore without advancing the cursor')
+      }
+      if (!(hasMore ?? (advanced && changes.length > 0))) {
+        return { applied, skipped }
       }
     }
-
-    if (next) {
-      await this.outbox.setCursor(next)
-    }
-    maybeLog('PSHSyncEngine.pull', { received: changes.length, applied, skipped, cursor: next })
-    return { applied, skipped }
   }
 }

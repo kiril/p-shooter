@@ -5,7 +5,7 @@ import PSHDatabase, { PSHDatabaseConfig } from '../src/PSHDatabase'
 import PSHSyncEngine from '../src/sync/PSHSyncEngine'
 import PSHIndexing from '../src/PSHIndexing'
 import PSHHybridClock from '../src/sync/PSHHybridClock'
-import { PSHChange, PSHConflictResolver } from '../src/sync/PSHSyncTypes'
+import { PSHChange, PSHConflictResolver, PSHSyncTransport } from '../src/sync/PSHSyncTypes'
 import Pea from '../src/Pea'
 
 interface User extends Pea {
@@ -151,6 +151,48 @@ describe('PSHSyncEngine.pull', () => {
     expect(await db.outbox!.getCursor()).toBe('cursor-2')
   })
 
+  it('pulls every page (regression: it stopped after the first, so sync() reported success with changes still waiting)', async () => {
+    const { db } = await freshPair(config('deviceA'))
+    const transport = new FakeTransport()
+    for (const id of ['u1', 'u2', 'u3']) {
+      transport.queue([change({ id, hlc: remoteHlc(9_000_000_000_000), json: JSON.stringify({ id, collection: 'users' }) })])
+    }
+    expect(await new PSHSyncEngine(db, transport).pull()).toEqual({ applied: 3, skipped: 0 })
+    expect(transport.cursors).toEqual([null, 'cursor-1', 'cursor-2', 'cursor-3'])
+  })
+
+  it('follows hasMore when the transport reports it', async () => {
+    // An empty page in the middle (everything filtered out, say) isn't the end,
+    // and the last page needs no extra request to confirm it.
+    const { db } = await freshPair(config('deviceA'))
+    const transport = new FakeTransport()
+    const pages = [{ changes: [], cursor: 'a', hasMore: true }, { changes: [change({ hlc: remoteHlc(9_000_000_000_000) })], cursor: 'b', hasMore: false }]
+    const pull = jest.spyOn(transport, 'pull').mockImplementation(async () => pages.shift()!)
+    expect(await new PSHSyncEngine(db, transport).pull()).toEqual({ applied: 1, skipped: 0 })
+    expect(pull).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops when the cursor stops moving, and fails if hasMore says otherwise', async () => {
+    const { db } = await freshPair(config('deviceA'))
+    const transport = new FakeTransport()
+    const page = { changes: [change({ hlc: remoteHlc(9_000_000_000_000) })], cursor: 'same' }
+    const pull = jest.spyOn(transport, 'pull').mockResolvedValue(page)
+    expect(await new PSHSyncEngine(db, transport).pull()).toEqual({ applied: 1, skipped: 1 })
+    expect(pull).toHaveBeenCalledTimes(2)
+    pull.mockResolvedValue({ ...page, hasMore: true } as Awaited<ReturnType<PSHSyncTransport['pull']>>)
+    await expect(new PSHSyncEngine(db, transport).pull()).rejects.toThrow(/without advancing the cursor/)
+  })
+
+  it('keeps the cursor of the last applied page when a later page fails', async () => {
+    const { db } = await freshPair(config('deviceA'))
+    const transport = new FakeTransport()
+    transport.queue([change({ hlc: remoteHlc(9_000_000_000_000) })])
+    const first = transport.pull.bind(transport)
+    transport.pull = async (cursor) => { if (cursor) throw new Error('offline'); return first(cursor) }
+    await expect(new PSHSyncEngine(db, transport).pull()).rejects.toThrow(/offline/)
+    expect(await db.outbox!.getCursor()).toBe('cursor-1')
+  })
+
   it('notifies live subscribers about a pulled change', async () => {
     // A pulled change is as real as a local one -- useFresh/onDoc must see it.
     const { db } = await freshPair(config('deviceA'))
@@ -212,8 +254,9 @@ describe('conflict resolution', () => {
     const transport = new FakeTransport()
     const engine = new PSHSyncEngine(db, transport)
     const c = change({ hlc: remoteHlc(9_000_000_000_000) })
-    transport.queue([c]); transport.queue([c])
+    transport.queue([c])
     expect(await engine.pull()).toEqual({ applied: 1, skipped: 0 })
+    transport.queue([c]) // delivered again, on a later pull
     expect(await engine.pull()).toEqual({ applied: 0, skipped: 1 })
   })
 

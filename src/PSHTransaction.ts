@@ -1,13 +1,14 @@
 import PSHRef from './PSHRef'
 import PSHCollection from './PSHCollection'
+import type PSHDatabase from './PSHDatabase'
 import PSHDeferredWrite from './PSHDeferredWrite'
-import PSHSQLDriver, { PSHSQLTransactionHandle } from './PSHSQLDriver'
+import { PSHSQLTransactionHandle } from './PSHSQLDriver'
 import Pea from './Pea'
 import { maybeLog } from './shared'
 
 
 export default class PSHTransaction {
-  sqlDb: PSHSQLDriver
+  private readonly db: PSHDatabase
   toAdd: PSHAdd[] = []
   // Collections referenced by pending adds whose table creation hasn't been
   // waited on yet. execute() previously ran the batched INSERTs without
@@ -17,8 +18,8 @@ export default class PSHTransaction {
   // losing to a CREATE TABLE that hadn't landed yet, with no error at all.
   private pendingCollections = new Set<PSHCollection>()
 
-  constructor(sqlDb: PSHSQLDriver) {
-    this.sqlDb = sqlDb
+  constructor(db: PSHDatabase) {
+    this.db = db
   }
 
   get count() {
@@ -66,13 +67,14 @@ export default class PSHTransaction {
     maybeLog('PSHTransaction.execute...')
     await Promise.all([...this.pendingCollections].map(col => col.initialize()))
     this.pendingCollections.clear()
-    const writeAll = (tx: PSHSQLTransactionHandle) => this.toAdd.map(a => a.toWrite()).forEach(({ sql, args }) => tx.executeSql(sql, args))
-    await this.sqlDb.transaction(writeAll).then(() => this.toAdd = [])
+    const writeAll = (tx: PSHSQLTransactionHandle) => this.toAdd.flatMap(a => a.toWrites()).forEach(({ sql, args }) => tx.executeSql(sql, args))
+    await this.db.sqlDb.transaction(writeAll).then(() => this.toAdd = [])
+    await this.db.persistClock()
   }
 }
 
 interface PSHCommand {
-  toWrite: () => PSHDeferredWrite
+  toWrites: () => PSHDeferredWrite[]
 }
 
 class PSHAdd implements PSHCommand {
@@ -90,7 +92,8 @@ class PSHAdd implements PSHCommand {
     this.obj = obj
   }
 
-  toWrite() {
-    return this.ref.toWrite(this.obj)
+  toWrites() {
+    const { collection, id } = this.ref
+    return collection.db.toSaveWrites(collection.name, id, this.obj)
   }
 }

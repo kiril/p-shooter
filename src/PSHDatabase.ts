@@ -155,7 +155,7 @@ export default class PSHDatabase {
    * re-issue timestamps that already identify committed writes -- so a stale
    * version could compare as newer than the one that superseded it.
    */
-  private async persistClock(): Promise<void> {
+  async persistClock(): Promise<void> {
     if (this.outbox && this.clock) {
       await this.outbox.setClockState(this.clock.state)
     }
@@ -335,29 +335,40 @@ export default class PSHDatabase {
   }
 
   async save<Data extends Pea>(colName: string, ob: Data): Promise<Data> {
-    const hlc = this.clock?.now()
-    const { sql, args } = this.toWrite(colName, ob.id, ob, hlc)
-
-    if (this.outbox && hlc) {
+    const writes = this.toSaveWrites(colName, ob.id, ob)
+    if (this.outbox) {
       // One transaction, deliberately. If the row committed and the outbox
       // entry didn't, the change would exist locally with nothing recording
       // that it still needs to go out -- lost silently, and unrecoverably,
       // because nothing afterwards knows it was ever meant to sync.
-      const enqueue = this.outbox.toEnqueue({ collection: colName, id: ob.id, op: 'upsert', hlc, json: toJson(ob, ob.id) })
-      // A previous delete of this id must not keep beating later writes.
-      const clearTombstone = this.outbox.toClearTombstone(colName, ob.id)
-      await this.sqlDb.transaction(tx => {
-        tx.executeSql(sql, args)
-        tx.executeSql(clearTombstone.sql, clearTombstone.args)
-        tx.executeSql(enqueue.sql, enqueue.args)
-      })
+      await this.sqlDb.transaction(tx => writes.forEach(({ sql, args }) => tx.executeSql(sql, args)))
       await this.persistClock()
     } else {
-      await this.sqlDb.run(sql, args)
+      await this.sqlDb.run(writes[0].sql, writes[0].args)
     }
 
     this.events.emit({ col: colName, id: ob.id, type: 'write', date: Date.now(), data: ob })
     return ob
+  }
+
+  /**
+   * Every statement that saving `ob` takes: the row itself and, when sync is
+   * on, its outbox entry. They must run in one transaction, and the caller
+   * must call persistClock() afterwards.
+   *
+   * The single source for both save() and PSHTransaction. They used to build
+   * their writes separately, and the batch path left the outbox out, so
+   * batched documents were stored locally and never synced.
+   */
+  toSaveWrites<Data extends Pea>(colName: string, id: string, ob: Data): PSHDeferredWrite[] {
+    if (!this.outbox || !this.clock) return [this.toWrite(colName, id, ob)]
+    const hlc = this.clock.now()
+    return [
+      this.toWrite(colName, id, ob, hlc),
+      // A previous delete of this id must not keep beating later writes.
+      this.outbox.toClearTombstone(colName, id),
+      this.outbox.toEnqueue({ collection: colName, id, op: 'upsert', hlc, json: toJson(ob, id) }),
+    ]
   }
 
   async delete(colName: string, id: string) {
@@ -396,9 +407,28 @@ export default class PSHDatabase {
     const [whereSql, args] = toSQLWhereClause(query)
     const sql = `DELETE FROM ${colName} WHERE ${whereSql}`
     // debug('PSHDatabase.deleteOne/sql', sql, args)
-    await this.sqlDb.run(sql, args)
+    const hlc = this.clock?.now()
+    if (this.outbox && hlc) {
+      // Same guarantee as delete(): the tombstones and outbox entries commit
+      // with the delete, or not at all. They are selected by the same WHERE
+      // clause, inside the transaction, so they cover exactly the rows it
+      // removes. This has to run before the DELETE, while those rows exist.
+      const bookkeeping = this.outbox.toDeleteMatching(colName, whereSql, args, hlc)
+      await this.sqlDb.transaction(tx => {
+        bookkeeping.forEach(write => tx.executeSql(write.sql, write.args))
+        tx.executeSql(sql, args)
+      })
+      await this.persistClock()
+    } else {
+      await this.sqlDb.run(sql, args)
+    }
   }
 
+  /**
+   * Empties a collection on this device only. Unlike delete()/deleteOne(),
+   * this is never synced, even with sync on: it is for clearing a local cache,
+   * and must not become a remote delete of every document in it.
+   */
   async wipe(colName: string) {
     await this.sqlDb.try(`DELETE FROM ${colName}`)
   }
@@ -428,7 +458,11 @@ export default class PSHDatabase {
       onConflictValues.push(hlc)
     }
 
-    const sql = `INSERT INTO ${colName} (${allColumns.join(', ')}) VALUES (${new Array(allColumns.length).fill('?').join(', ')}) ON CONFLICT DO UPDATE SET ${onConflictKeys.map(k => `${k} = ?`).join(', ')}`
+    // The conflict target is load-bearing. A bare ON CONFLICT also catches a
+    // collision on a *unique index*, and then updates whichever other document
+    // holds that value: its content is silently replaced by this one's. Only
+    // the same id is an upsert; a unique collision has to fail.
+    const sql = `INSERT INTO ${colName} (${allColumns.join(', ')}) VALUES (${new Array(allColumns.length).fill('?').join(', ')}) ON CONFLICT (id) DO UPDATE SET ${onConflictKeys.map(k => `${k} = ?`).join(', ')}`
     const args = allValues.concat(onConflictValues)
     return { sql, args }
   }
@@ -497,7 +531,7 @@ export default class PSHDatabase {
     } else {
       statements.push({
         sql: `INSERT INTO ${change.collection} (id, json, date, hlc) VALUES (?, ?, ?, ?) ` +
-             `ON CONFLICT DO UPDATE SET json = ?, date = ?, hlc = ?`,
+             `ON CONFLICT (id) DO UPDATE SET json = ?, date = ?, hlc = ?`,
         args: [change.id, winner.json, Date.now(), winner.hlc, winner.json, Date.now(), winner.hlc],
       })
       statements.push(this.outbox.toClearTombstone(change.collection, change.id))
@@ -528,7 +562,7 @@ export default class PSHDatabase {
   }
 
   transaction() {
-    return new PSHTransaction(this.sqlDb)
+    return new PSHTransaction(this)
   }
 }
 

@@ -78,4 +78,25 @@ describe('PSHTransaction', () => {
     expect(total).toBe(3)
     expect(await users.count()).toBe(3)
   })
+
+  it('queues every batched document for sync (regression: the batch path left the outbox out, so batched documents never synced)', async () => {
+    const db = await freshDb({ sync: { nodeId: 'deviceA' } })
+    const users = db.col('users')
+    await users.save<User>({ id: 'u1', collection: 'users', email: 'old@b.com' })
+    await users.delete('u1')
+    await db.outbox!.ack((await db.outbox!.pending(10)).map(e => e.seq))
+
+    const tx = db.transaction()
+    tx.add(users, { id: 'u1', collection: 'users', email: 'a@b.com' } as User)
+    tx.add(users, { id: 'u2', collection: 'users', email: 'b@b.com' } as User)
+    await tx.execute()
+
+    const queued = await db.outbox!.pending(10)
+    expect(queued.map(e => [e.id, e.op, JSON.parse(e.json!).email])).toEqual([['u1', 'upsert', 'a@b.com'], ['u2', 'upsert', 'b@b.com']])
+    // The queued version is the stored one, and the earlier delete no longer applies.
+    expect(await db.outbox!.documentHlc('users', 'u1')).toBe(queued[0].hlc)
+    expect(await db.outbox!.tombstoneHlc('users', 'u1')).toBeNull()
+    // The clock is persisted, so a restart can't reissue these timestamps.
+    expect(await db.outbox!.getClockState()).toEqual(db.clock!.state)
+  })
 })
