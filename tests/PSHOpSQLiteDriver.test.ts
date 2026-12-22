@@ -96,6 +96,27 @@ describe('PSHOpSQLiteDriver encryption guard', () => {
 describe('PSHOpSQLiteDriver query surface', () => {
   const connect = () => PSHOpSQLiteDriver.connect({ name: 'app.db' })
 
+  it('holds other statements back while a transaction is open (regression: they ran inside it, and a rollback undid them after they had resolved)', async () => {
+    const driver = await connect()
+    await Promise.all([
+      driver.transaction(tx => { tx.executeSql('tx 1'); tx.executeSql('tx 2'); tx.executeSql('tx 3') }),
+      driver.run('run'),
+      driver.query('query'),
+      driver.try('try'),
+      driver.transaction(tx => tx.executeSql('tx 4')),
+    ])
+    expect(state.executed.map(e => e.sql)).toEqual(['tx 1', 'tx 2', 'tx 3', 'run', 'query', 'try', 'tx 4'])
+  })
+
+  it('carries on after a failure, and reports it only to the caller it belongs to', async () => {
+    const driver = await connect()
+    state.failWith = 'disk full'
+    const failed = expect(driver.transaction(tx => tx.executeSql('a'))).rejects.toThrow('disk full')
+    await failed
+    state.failWith = null
+    await expect(driver.run('b')).resolves.toBeDefined()
+  })
+
   it('maps rows out of the op-sqlite result shape', async () => {
     state.rows = [{ id: 'a' }, { id: 'b' }]
     expect(await (await connect()).query('SELECT 1')).toEqual([{ id: 'a' }, { id: 'b' }])

@@ -1,4 +1,4 @@
-import { freshDb } from './support/db'
+import { freshDb, freshPair } from './support/db'
 import FakeSQLite from './support/FakeSQLite'
 import PSHDatabase from '../src/PSHDatabase'
 import PSHIndexing from '../src/PSHIndexing'
@@ -256,3 +256,83 @@ describe('unique index collisions', () => {
   })
 })
 
+describe('failures that must surface', () => {
+  it('wipe rejects when the delete fails (regression: it reported success)', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await db.save('users', { id: 'u1', collection: 'users' } as Pea)
+    await db.sqlDb.run("CREATE TRIGGER keep BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'locked'); END")
+    await expect(db.wipe('users')).rejects.toThrow(/locked/)
+    expect(await db.count('users')).toBe(1)
+  })
+
+  it('leaves the document out of the error about a row with no id', async () => {
+    const db = await freshDb()
+    await db.create('users')
+    await db.sqlDb.run('INSERT INTO users (id, json, date) VALUES (?, ?, ?)', ['', '{"name":"PRIVATE"}', 1])
+    const error = await db.all('users').catch(e => e as Error)
+    expect(`${error}`).toMatch(/no id in users$/)
+  })
+})
+
+describe('index names', () => {
+  const email = (unique: boolean) => PSHIndexing.make({ path: 'email', unique })
+  const doc = (collection: string, id: string) => ({ id, collection, email: 'same@x.com' }) as Pea
+  const indexes = (db: PSHDatabase) =>
+    db.sqlDb.query<{ name: string, tbl_name: string }>("SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name")
+
+  it('gives each collection its own index on the same field (regression: they shared one name, so the second was never created and its unique rule never enforced)', async () => {
+    const db = await freshDb({ indices: { contacts: [email(false)], users: [email(true)] } })
+    expect((await indexes(db)).map(ix => ix.name)).toEqual(['contacts(email)', 'users(email) unique'])
+
+    await db.save('contacts', doc('contacts', 'c1'))
+    await db.save('contacts', doc('contacts', 'c2'))
+    await db.save('users', doc('users', 'u1'))
+    await expect(db.save('users', doc('users', 'u2'))).rejects.toThrow(/UNIQUE/)
+  })
+
+  // A database from before the rename: `email` belongs to contacts, and users
+  // has no index at all.
+  const legacyDb = async () => {
+    const fake = new FakeSQLite('legacy.db')
+    for (const table of ['contacts', 'users']) {
+      await fake.run(`CREATE TABLE ${table} (id VARCHAR(32) PRIMARY KEY, json TEXT NOT NULL, date INTEGER NOT NULL)`)
+      await fake.run(`ALTER TABLE ${table} ADD COLUMN email VARCHAR(32) GENERATED ALWAYS AS (json_extract(json, '$.email')) VIRTUAL`)
+    }
+    await fake.run('CREATE INDEX email ON contacts (email)')
+    return fake
+  }
+
+  it('replaces an old index only when its own collection is opened', async () => {
+    const fake = await legacyDb()
+    const db = await PSHDatabase.forTesting(fake, { indices: { users: [email(true)] } })
+    expect((await indexes(db)).map(ix => ix.name)).toEqual(['email', 'users(email) unique'])
+
+    const both = await PSHDatabase.forTesting(fake, { indices: { contacts: [email(false)], users: [email(true)] } })
+    expect((await indexes(both)).map(ix => ix.name)).toEqual(['contacts(email)', 'users(email) unique'])
+  })
+
+  it('refuses to open when stored documents already break a unique index, until they are deduped', async () => {
+    const fake = await legacyDb()
+    for (const id of ['u1', 'u2']) {
+      await fake.run('INSERT INTO users (id, json, date) VALUES (?, ?, ?)', [id, JSON.stringify(doc('users', id)), 1])
+    }
+    const strict = { indices: { users: [email(true)] } }
+    await expect(PSHDatabase.forTesting(fake, strict)).rejects.toThrow(/UNIQUE/)
+
+    // The way out: open with the index not unique, dedupe, and reopen.
+    const lenient = await PSHDatabase.forTesting(fake, { indices: { users: [email(false)] } })
+    await lenient.dedupe('users', { email: 'same@x.com' })
+    const db = await PSHDatabase.forTesting(fake, strict)
+    await expect(db.save('users', doc('users', 'u3'))).rejects.toThrow(/UNIQUE/)
+  })
+
+  it('applies a change of `unique` to an index that already exists, both ways', async () => {
+    const { db, driver } = await freshPair({ indices: { users: [email(true)] } })
+    expect((await indexes(db)).map(ix => ix.name)).toEqual(['users(email) unique'])
+    const relaxed = await PSHDatabase.forTesting(driver, { indices: { users: [email(false)] } })
+    expect((await indexes(relaxed)).map(ix => ix.name)).toEqual(['users(email)'])
+    await relaxed.save('users', doc('users', 'u1'))
+    await relaxed.save('users', doc('users', 'u2')) // no longer refused
+  })
+})

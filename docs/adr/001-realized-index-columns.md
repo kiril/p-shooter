@@ -51,6 +51,9 @@ SQLCipher.
 
 ## Consequences
 
+- Index names carry the collection: `"users(email)"`. SQLite has one namespace
+  for all indexes in a database, so naming them by field alone meant only the
+  first collection to index a field got one.
 - Declaring an index retroactively indexes existing rows correctly. This is
   the main win and it is not achievable with application-side extraction.
 - Migration required, and implemented: a database written by the previous

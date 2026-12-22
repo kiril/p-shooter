@@ -17,6 +17,15 @@ export interface PSHSQLTransactionHandle {
   executeSql(sql: string, args?: Array<unknown>): void
 }
 
+/**
+ * Statements must not interleave with an open transaction. Callers don't
+ * coordinate: a save() can start while another one's transaction() is still
+ * running. All of them share one connection, so a statement that slipped in
+ * between would join that transaction, and be rolled back with it after its
+ * own promise had already resolved. A driver whose transaction() yields
+ * between statements has to hold back query(), run() and the rest until it
+ * settles.
+ */
 export default interface PSHSQLDriver {
   readonly name: string
   query<T>(sql: string, args?: Array<unknown>): Promise<T[]>
