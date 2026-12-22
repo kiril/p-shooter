@@ -5,6 +5,19 @@
   "main": "dist/index.cjs.js",
   "module": "dist/index.esm.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "module": "./dist/index.esm.js",
+      "default": "./dist/index.cjs.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.cjs.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
   "sideEffects": false,
   "files": [
     "dist",
@@ -45,18 +58,19 @@
     "@types/underscore": "^1.13.0",
     "@typescript-eslint/eslint-plugin": "^8.39.0",
     "@typescript-eslint/parser": "^8.39.0",
+    "better-sqlite3-multiple-ciphers": "12.11.1",
     "eslint": "^9.32.0",
     "jest": "^30.0.5",
     "prettier": "^3.6.2",
     "react": "^19.1.1",
     "react-native": "^0.80.2",
+    "react-native-sqlite-2": "^3.6.3",
     "react-test-renderer": "^19.1.1",
     "rollup": "^4.46.2",
     "rollup-plugin-dts": "^6.2.1",
     "ts-jest": "^29.4.1",
     "tslib": "^2.8.1",
-    "typescript": "^5.9.2",
-    "react-native-sqlite-2": "^3.6.3"
+    "typescript": "^5.9.2"
   },
   "dependencies": {
     "eventemitter3": "^5.0.1",
@@ -64,9 +78,10 @@
     "underscore": "^1.13.7"
   },
   "peerDependencies": {
+    "@op-engineering/op-sqlite": ">=18",
+    "better-sqlite3-multiple-ciphers": ">=12",
     "react": ">=19",
     "react-native": ">=0.80",
-    "@op-engineering/op-sqlite": ">=18",
     "react-native-sqlite-2": ">=3.6"
   },
   "bundledDependencies": [
@@ -75,13 +90,22 @@
   "pnpm": {
     "overrides": {
       "jest-environment-node": "^30.0.5"
-    }
+    },
+    "onlyBuiltDependencies": [
+      "better-sqlite3-multiple-ciphers"
+    ]
   },
   "peerDependenciesMeta": {
     "@op-engineering/op-sqlite": {
       "optional": true
     },
     "react-native-sqlite-2": {
+      "optional": true
+    },
+    "better-sqlite3-multiple-ciphers": {
+      "optional": true
+    },
+    "react-native": {
       "optional": true
     }
   }
