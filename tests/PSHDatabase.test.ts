@@ -201,3 +201,58 @@ describe('PSHDatabase.connect driver option', () => {
     expect(attempts).toBe(2)
   })
 })
+
+describe('sync bookkeeping for deletes by query', () => {
+  const syncedUsers = async () => {
+    const db = await freshDb({ sync: { nodeId: 'deviceA' }, indices: { users: [PSHIndexing.make({ path: 'age', type: 'INT' })] } })
+    for (const [id, age] of [['u1', 10], ['u2', 30], ['u3', 40]] as const) {
+      await db.save('users', { id, collection: 'users', age } as Pea)
+    }
+    await db.outbox!.ack((await db.outbox!.pending(10)).map(e => e.seq))
+    return db
+  }
+
+  it('deleteOne queues a delete and a tombstone for each document it removes (regression: it queued nothing, so the documents came back on the next pull)', async () => {
+    const db = await syncedUsers()
+    await db.deleteOne('users', { age: ['>', 20] })
+
+    const queued = await db.outbox!.pending(10)
+    expect(queued.map(e => [e.id, e.op])).toEqual([['u2', 'delete'], ['u3', 'delete']])
+    expect(await db.outbox!.tombstoneHlc('users', 'u2')).toBe(queued[0].hlc)
+    expect(await db.outbox!.tombstoneHlc('users', 'u1')).toBeNull()
+    expect((await db.all('users')).map(u => u.id)).toEqual(['u1'])
+  })
+
+  it('wipe stays local, so clearing a cache cannot delete it everywhere', async () => {
+    const db = await syncedUsers()
+    await db.wipe('users')
+    expect(await db.count('users')).toBe(0)
+    expect(await db.outbox!.count()).toBe(0)
+  })
+})
+
+describe('unique index collisions', () => {
+  const config = { sync: { nodeId: 'deviceA' }, indices: { users: [PSHIndexing.make({ path: 'email', unique: true })] } }
+  const user = (id: string, name: string) => ({ id, collection: 'users', email: 'same@x.com', name }) as Pea
+
+  it('rejects the save and keeps the other document (regression: a bare ON CONFLICT overwrote it)', async () => {
+    const db = await freshDb(config)
+    await db.save('users', user('u1', 'first'))
+    await expect(db.save('users', user('u2', 'second'))).rejects.toThrow(/UNIQUE/)
+
+    expect(await db.get('users', 'u1')).toMatchObject({ id: 'u1', name: 'first' })
+    expect(await db.get('users', 'u2')).toBeNull()
+    expect(await db.outbox!.count()).toBe(1) // the failed save queued nothing
+    await db.save('users', user('u1', 'edited')) // the same id is still an upsert
+    expect(await db.get('users', 'u1')).toMatchObject({ name: 'edited' })
+  })
+
+  it('rejects a colliding remote change too', async () => {
+    const db = await freshDb(config)
+    await db.save('users', user('u1', 'local'))
+    const remote = { collection: 'users', id: 'u2', op: 'upsert' as const, hlc: db.clock!.now(), json: JSON.stringify(user('u2', 'remote')) }
+    await expect(db.applyRemote(remote)).rejects.toThrow(/UNIQUE/)
+    expect(await db.get('users', 'u1')).toMatchObject({ name: 'local' })
+  })
+})
+

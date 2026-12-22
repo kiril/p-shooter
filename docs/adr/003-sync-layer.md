@@ -28,8 +28,9 @@ interface PSHSyncTransport {
   push(changes: PSHChange[]): Promise<void>
 
   // Fetch remote changes after `cursor`. The cursor is opaque to the library
-  // and defined entirely by the remote.
-  pull(cursor: string | null): Promise<{ changes: PSHChange[], cursor: string }>
+  // and defined entirely by the remote. Called until a page comes back empty,
+  // or for as long as the remote says `hasMore`.
+  pull(cursor: string | null): Promise<{ changes: PSHChange[], cursor: string, hasMore?: boolean }>
 }
 ```
 
@@ -141,6 +142,20 @@ specifically, since "idempotent" is easy to claim and easy to get wrong.
 
 **Concurrent `sync()` calls share one run.** Two overlapping drains would hand
 the same outbox rows to the transport twice.
+
+**Pull drains the remote.** One `pull()` fetches page after page, saving the
+cursor after each, so a failure partway keeps the pages already applied. A
+transport that reports `hasMore` without moving the cursor is an error: the
+alternatives are looping forever or reporting a partial pull as complete.
+
+**Every local write goes through the outbox.** `save`, `delete`, `deleteOne` and
+`PSHTransaction` all queue in the same transaction as the write. `wipe` is the
+one exception: it clears a local cache, and must not become a remote delete.
+
+**A unique index collision stops the pull.** A remote document whose unique
+value a different local document holds can't be stored, and overwriting the
+local one would lose data silently. The change fails and the cursor stays put.
+Letting `resolve` settle collisions between documents is open.
 
 **Pulled changes emit events.** A pulled change is as real as a local one, so
 `useFresh`/`onDoc`/`onQuery` subscribers see it; otherwise the UI silently goes

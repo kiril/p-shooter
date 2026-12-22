@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`PSHBetterSQLiteDriver`**, an encrypted driver for Node and Electron over
+  `better-sqlite3-multiple-ciphers` (SQLCipher 4 format), exported from the new
+  `p-shooter/node` entry point. Like the op-sqlite driver, it refuses to open
+  rather than fall back to plaintext.
+- `PSHSyncTransport.pull` may return `hasMore`.
+
+### Fixed
+
+- **Batched writes never synced.** `PSHTransaction` stored documents without an
+  outbox entry or a version. It now writes exactly what `save()` does.
+- **`deleteOne` never synced.** It deleted locally without a tombstone or an
+  outbox entry, so the documents came back on the next pull. `wipe()` is still
+  local only, now by documented design.
+- **A unique index collision overwrote another document.** Saving a document
+  whose unique value another one already held replaced that one's content, and
+  the saved document didn't exist. The save now fails with a UNIQUE constraint
+  error. A pulled change that collides fails too, and stops the pull there.
+- **`sync()` pulled only one page** and reported success with changes still
+  waiting. It now pulls until the remote is drained.
+
+### Changed
+
+- package.json has an `exports` map. `p-shooter`, `p-shooter/node` and
+  `p-shooter/dist/*` resolve; other deep imports don't.
+- `react-native` is an optional peer dependency, so that Node and Electron apps
+  aren't made to install it.
+- `PSHTransaction`'s constructor takes the `PSHDatabase`, not its driver, and
+  its `sqlDb` property is gone. Code using `db.transaction()` isn't affected.
+
 ## 0.2.0
 
 First release since 0.1.30. Everything below was unreleased until now — the

@@ -25,8 +25,12 @@ pnpm add react-native-sqlite-2          # unencrypted
 pnpm add @op-engineering/op-sqlite      # encrypted (SQLCipher) -- see below
 ```
 
-Both are optional peer dependencies and neither is statically imported, so the one you don't install is
-never loaded. `react` and `react-native` are peer dependencies too — install matching versions.
+```sh
+pnpm add better-sqlite3-multiple-ciphers  # Node or Electron, optionally encrypted -- see below
+```
+
+All three are optional peer dependencies and none is statically imported, so the ones you don't install
+are never loaded. `react` is a peer dependency too, and so is `react-native` when you run there.
 
 ## Usage
 
@@ -79,10 +83,30 @@ call is compiled out entirely. `PSHOpSQLiteDriver.connect()` guards against exac
 `keyProvider` on a build without SQLCipher, it refuses to open rather than hand you an unencrypted
 database you believe is encrypted.
 
+### Node and Electron
+
+`PSHBetterSQLiteDriver` does the same job outside React Native, over
+[better-sqlite3-multiple-ciphers](https://github.com/m4heshd/better-sqlite3-multiple-ciphers). It has its
+own entry point, so that a React Native bundler never has to resolve a Node native module:
+
+```ts
+import { PSHDatabase } from 'p-shooter'
+import { PSHBetterSQLiteDriver } from 'p-shooter/node'
+
+const db = await PSHDatabase.connect({
+  name: 'my-app',
+  driver: () => PSHBetterSQLiteDriver.connect({ path: '/path/to/my-app.db', keyProvider }),
+})
+```
+
+It writes the SQLCipher 4 format, and refuses to open on a wrong key, an empty key, a plaintext file given
+a key, or a build without the cipher. In Electron, open the database in the main process, and rebuild the
+native module for Electron's ABI.
+
 Two things to be clear about:
 
-- This is AES-256 but **not** a FIPS 140-2/3 validated module, so it does not satisfy CJIS. Reaching a
-  validated posture needs a commercial SQLCipher FIPS build — see
+- This is AES-256 but **not** a FIPS 140-2/3 validated module, on either platform. If your compliance
+  regime requires one, you need a commercial SQLCipher FIPS build — see
   [ADR 002](docs/adr/002-at-rest-encryption.md).
 - Encryption is **at rest only**. Anything leaving the device is outside this boundary.
 
@@ -96,7 +120,7 @@ import { PSHDatabase, PSHSyncEngine, type PSHSyncTransport } from 'p-shooter'
 
 const transport: PSHSyncTransport = {
   push: async (changes) => { await api.post('/sync', changes) },
-  pull: async (cursor) => api.get('/sync', { cursor }),   // -> { changes, cursor }
+  pull: async (cursor) => api.get('/sync', { cursor }),   // -> { changes, cursor, hasMore? }
 }
 
 const db = await PSHDatabase.connect({
@@ -127,6 +151,16 @@ What you get for enabling it (`config.sync`, off by default):
 - Last-write-wins by default, overridable per conflict via
   `sync.resolve`.
 
+`pull()` fetches pages until the remote is drained. Return `hasMore` if the remote knows whether another
+page follows; without it, pulling stops at the first empty page.
+
+Deletes sync whether made by id or by query (`deleteOne`), and so do batched writes
+(`db.transaction()`). `wipe()` doesn't: it clears a collection on this device only.
+
+A **unique index** can collide during a pull, when two devices create different documents with the same
+value. `pull()` then throws and keeps its cursor, so sync stops at that change until one of the documents is
+changed. Only declare an index unique if the remote enforces the same rule.
+
 `push()` failures leave the batch queued, so the remote must treat
 `(collection, id, hlc)` as **idempotent** — re-delivery is the designed failure
 mode, because the alternative is losing writes.
@@ -147,6 +181,8 @@ pnpm lint
 pnpm build
 ```
 
+`PSHBetterSQLiteDriver` is the exception: its tests run the real cipher against real files.
+
 The real `react-native-sqlite-2` driver only runs inside a React Native runtime, so unit tests exercise
 `PSHDatabase`/`PSHCollection` against `tests/support/FakeSQLite.ts`, a minimal in-memory driver that
 implements the same transaction/executeSql shape. This means test coverage runs entirely under plain
@@ -154,10 +190,11 @@ Jest/Node, no device or simulator required.
 
 ## Status
 
-The local storage layer is implemented and tested (120 tests, enforced coverage, CI on Node 22/24).
+The local storage layer is implemented and tested (enforced coverage, CI on Node 22/24).
 
-Encryption has its driver and key seam in place, but has not been verified on a device — the unit tests
-mock op-sqlite and stop at the adapter boundary.
+On mobile, encryption has its driver and key seam in place, but has not been verified on a device — the
+unit tests mock op-sqlite and stop at the adapter boundary. The Node driver is tested on Linux against the
+real cipher; it has not been run inside Electron.
 
 Sync is implemented -- outbox, tombstones, hybrid logical clocks, conflict resolution and Postgres
 schema generation -- but has not been run against a real remote. Tombstone garbage collection and retry

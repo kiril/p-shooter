@@ -43,8 +43,13 @@ export interface PSHSyncTransport {
    * The cursor is opaque to p-shooter and defined entirely by the remote --
    * a sequence number, a timestamp, a page token, whatever the backend uses.
    * It is persisted locally and handed back unchanged.
+   *
+   * Pages are fetched until the remote is drained. Set `hasMore` if the remote
+   * knows whether another page follows. Without it, pulling continues until a
+   * page comes back empty or the cursor stops moving, which costs one extra
+   * request.
    */
-  pull(cursor: string | null): Promise<{ changes: PSHChange[], cursor: string }>
+  pull(cursor: string | null): Promise<{ changes: PSHChange[], cursor: string, hasMore?: boolean }>
 }
 
 /**

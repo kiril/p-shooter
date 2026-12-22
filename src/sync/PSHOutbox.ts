@@ -87,6 +87,29 @@ export default class PSHOutbox {
     }
   }
 
+  /**
+   * Deferred tombstones and outbox entries for every document matching a WHERE
+   * clause, to run in the same transaction as, and before, the delete they
+   * describe. The documents share one hlc: a version only has to be unique per
+   * document.
+   */
+  toDeleteMatching(collection: string, whereSql: string, whereArgs: Array<unknown>, hlc: string): PSHDeferredWrite[] {
+    assertSafeIdentifier(collection)
+    return [
+      {
+        sql: `INSERT INTO ${TOMBSTONE_TABLE} (collection, doc_id, hlc)
+              SELECT ?, id, ? FROM ${collection} WHERE ${whereSql}
+              ON CONFLICT (collection, doc_id) DO UPDATE SET hlc = excluded.hlc`,
+        args: [collection, hlc, ...whereArgs],
+      },
+      {
+        sql: `INSERT INTO ${OUTBOX_TABLE} (collection, doc_id, op, hlc, json)
+              SELECT ?, id, 'delete', ?, NULL FROM ${collection} WHERE ${whereSql}`,
+        args: [collection, hlc, ...whereArgs],
+      },
+    ]
+  }
+
   /** Oldest-first batch of changes awaiting push. */
   async pending(limit: number): Promise<PSHOutboxEntry[]> {
     const rows = await this.sqlDb.query<{
