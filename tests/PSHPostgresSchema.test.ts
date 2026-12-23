@@ -1,4 +1,4 @@
-import PSHPostgresSchema from '../src/sync/PSHPostgresSchema'
+import PSHPostgresSchema from '../src/PSHPostgresSchema'
 import PSHIndexing from '../src/PSHIndexing'
 
 describe('PSHPostgresSchema type mapping', () => {
@@ -53,13 +53,12 @@ describe('PSHPostgresSchema.toGeneratedColumnSQL', () => {
 })
 
 describe('PSHPostgresSchema.createTableSQL', () => {
-  it('uses jsonb and carries the sync version column', () => {
+  it('uses jsonb for the document', () => {
     const sql = PSHPostgresSchema.createTableSQL('users')
     // jsonb, not json: a generated column expression must be IMMUTABLE.
     expect(sql).toContain('json JSONB NOT NULL')
     expect(sql).toContain('id VARCHAR(32) PRIMARY KEY')
     expect(sql).toContain('date BIGINT NOT NULL')
-    expect(sql).toContain('hlc TEXT')
   })
 
   it('validates the collection name', () => {

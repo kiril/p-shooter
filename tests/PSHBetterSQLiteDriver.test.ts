@@ -34,7 +34,6 @@ const connect = async (options: { keyProvider?: PSHKeyProvider } = {}) => {
 }
 
 const database = (driver: PSHBetterSQLiteDriver) => PSHDatabase.forTesting(driver, {
-  sync: { nodeId: 'deviceA' },
   indices: { notes: [PSHIndexing.make('owner'), PSHIndexing.make({ path: 'active', type: 'BOOLEAN' })] },
 })
 
@@ -49,7 +48,7 @@ afterEach(() => {
 })
 
 describe('PSHBetterSQLiteDriver encryption', () => {
-  it('leaves no plaintext on disk: documents, indexes, outbox or WAL', async () => {
+  it('leaves no plaintext on disk: documents, indexes or WAL', async () => {
     const driver = await connect({ keyProvider })
     await driver.run('PRAGMA journal_mode = WAL')
     const db = await database(driver)

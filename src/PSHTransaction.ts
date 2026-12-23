@@ -9,8 +9,8 @@ import { maybeLog } from './shared'
 
 export default class PSHTransaction {
   private readonly db: PSHDatabase
-  toAdd: PSHAdd[] = []
-  // Collections referenced by pending adds whose table creation hasn't been
+  private pending: PSHCommand[] = []
+  // Collections referenced by pending commands whose table creation hasn't been
   // waited on yet. execute() previously ran the batched INSERTs without
   // awaiting any of this, so a transaction touching a collection for the
   // first time raced its own table creation -- sometimes a clean "no such
@@ -23,25 +23,34 @@ export default class PSHTransaction {
   }
 
   get count() {
-    return this.toAdd.length
+    return this.pending.length
   }
 
   add<T extends Pea>(col: PSHCollection, doc: T) {
     this.pendingCollections.add(col)
-    this.toAdd.push(new PSHAdd(col, doc))
+    this.pending.push(new PSHAdd(col, doc))
+  }
+
+  /**
+   * Queues a delete by id. It commits with everything else in the batch, or not
+   * at all, in the order the calls were made. An id that isn't there is fine.
+   */
+  remove(col: PSHCollection, id: string) {
+    this.pendingCollections.add(col)
+    this.pending.push({ toWrite: () => this.db.toDelete(col.name, id) })
   }
 
   async executeBatch<T>(items: Iterable<T>, callback: (x: T) => void, batchSize: number) {
     let count = 0
     for (const item of items) {
       callback(item)
-      if (this.toAdd.length >= batchSize) {
-        count += this.toAdd.length
+      if (this.pending.length >= batchSize) {
+        count += this.pending.length
         await this.execute()
       }
     }
-    if (this.toAdd.length > 0) {
-      count += this.toAdd.length
+    if (this.pending.length > 0) {
+      count += this.pending.length
       await this.execute()
     }
     return count
@@ -51,30 +60,34 @@ export default class PSHTransaction {
     let count = 0
     for await (const item of items) {
       await callback(item)
-      if (this.toAdd.length >= batchSize) {
-        count += this.toAdd.length
+      if (this.pending.length >= batchSize) {
+        count += this.pending.length
         await this.execute()
       }
     }
-    if (this.toAdd.length > 0) {
-      count += this.toAdd.length
+    if (this.pending.length > 0) {
+      count += this.pending.length
       await this.execute()
     }
     return count
   }
 
+  /**
+   * Runs everything queued in one transaction. If it fails, nothing is stored
+   * and everything stays queued. Live queries aren't notified: a batch emits no
+   * events.
+   */
   async execute() {
     maybeLog('PSHTransaction.execute...')
     await Promise.all([...this.pendingCollections].map(col => col.initialize()))
     this.pendingCollections.clear()
-    const writeAll = (tx: PSHSQLTransactionHandle) => this.toAdd.flatMap(a => a.toWrites()).forEach(({ sql, args }) => tx.executeSql(sql, args))
-    await this.db.sqlDb.transaction(writeAll).then(() => this.toAdd = [])
-    await this.db.persistClock()
+    const writeAll = (tx: PSHSQLTransactionHandle) => this.pending.map(c => c.toWrite()).forEach(({ sql, args }) => tx.executeSql(sql, args))
+    await this.db.sqlDb.transaction(writeAll).then(() => this.pending = [])
   }
 }
 
 interface PSHCommand {
-  toWrites: () => PSHDeferredWrite[]
+  toWrite: () => PSHDeferredWrite
 }
 
 class PSHAdd implements PSHCommand {
@@ -92,8 +105,8 @@ class PSHAdd implements PSHCommand {
     this.obj = obj
   }
 
-  toWrites() {
+  toWrite() {
     const { collection, id } = this.ref
-    return collection.db.toSaveWrites(collection.name, id, this.obj)
+    return collection.db.toWrite(collection.name, id, this.obj)
   }
 }

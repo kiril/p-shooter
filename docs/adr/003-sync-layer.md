@@ -1,7 +1,13 @@
 # ADR 003 — Remote-agnostic sync
 
-**Status:** Implemented — `PSHSyncEngine`, `PSHOutbox`, `PSHHybridClock`,
-`PSHPostgresSchema`. Not yet exercised against a real remote.
+**Status:** Superseded by [ADR 004](004-server-authoritative-sync.md), and the
+code removed before it was ever published. Kept for its reasoning. Two problems
+were built into the design:
+
+- It sent whole documents and let the latest clock win, so when two writers
+  changed different fields of one document, one of the edits was lost.
+- `push` accepted or failed a whole batch, so one change the remote would never
+  take blocked every change after it.
 
 ## Context
 

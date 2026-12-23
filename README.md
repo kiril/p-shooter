@@ -110,67 +110,30 @@ Two things to be clear about:
   [ADR 002](docs/adr/002-at-rest-encryption.md).
 - Encryption is **at rest only**. Anything leaving the device is outside this boundary.
 
-## Sync
+## Batches
 
-Sync is remote-agnostic: you own the transport, the library owns durability,
-ordering and conflict resolution. The entire network surface is two methods.
+`db.transaction()` saves and deletes across collections in one SQLite transaction: all of it commits, or none
+of it does.
 
 ```ts
-import { PSHDatabase, PSHSyncEngine, type PSHSyncTransport } from 'p-shooter'
-
-const transport: PSHSyncTransport = {
-  push: async (changes) => { await api.post('/sync', changes) },
-  pull: async (cursor) => api.get('/sync', { cursor }),   // -> { changes, cursor, hasMore? }
-}
-
-const db = await PSHDatabase.connect({
-  name: 'my-app',
-  config: {
-    sync: { nodeId: deviceId },        // stable per install, no "-", unique per device
-    indices: { users: [{ path: 'email', unique: true }] },
-  },
-})
-
-const engine = new PSHSyncEngine(db, transport)
-const { pushed, applied, skipped } = await engine.sync()
+const tx = db.transaction()
+tx.add(db.col('users'), { id: 'u2', collection: 'users', email: 'b@c.com' })
+tx.remove(db.col('users'), 'u1')
+await tx.execute()
 ```
 
-`sync()` is explicitly driven — no internal timer. When it runs is your call
-(foreground, user action, connectivity change); a storage library doing its own
-network work on a schedule you can't see is a bad citizen on a mobile device.
+A batch emits no events, so live queries (`useFresh`, `onDoc`, `onQuery`) don't see it until something else
+changes.
 
-What you get for enabling it (`config.sync`, off by default):
+## Sync
 
-- An **outbox** row written in the *same transaction* as every document change,
-  so a crash can't leave a committed write with no record that it still needs
-  to sync.
-- **Tombstones**, so a document deleted offline doesn't come back when a remote
-  update arrives.
-- **Hybrid logical clocks** instead of wall-clock last-write-wins, which on
-  skewed device clocks silently discards real writes.
-- Last-write-wins by default, overridable per conflict via
-  `sync.resolve`.
+p-shooter doesn't sync by itself. To put it under a sync client, store what the client hands you with
+`db.transaction()`, so that documents, queue and cursor commit together. A sync engine is designed but not
+built: see [ADR 004](docs/adr/004-server-authoritative-sync.md).
 
-`pull()` fetches pages until the remote is drained. Return `hasMore` if the remote knows whether another
-page follows; without it, pulling stops at the first empty page.
-
-Deletes sync whether made by id or by query (`deleteOne`), and so do batched writes
-(`db.transaction()`). `wipe()` doesn't: it clears a collection on this device only.
-
-A **unique index** can collide during a pull, when two devices create different documents with the same
-value. `pull()` then throws and keeps its cursor, so sync stops at that change until one of the documents is
-changed. Only declare an index unique if the remote enforces the same rule.
-
-`push()` failures leave the batch queued, so the remote must treat
-`(collection, id, hlc)` as **idempotent** — re-delivery is the designed failure
-mode, because the alternative is losing writes.
-
-`PSHPostgresSchema.schemaFor(collection, indices)` emits the matching Postgres
-DDL (jsonb + `STORED` generated columns), so both sides come from one set of
-index declarations. It emits; it doesn't apply.
-
-See [ADR 003](docs/adr/003-sync-layer.md) for the full design, including what's
-still open (tombstone GC, retry backoff, nodeId provenance).
+`PSHPostgresSchema.schemaFor(collection, indices)` emits the Postgres DDL matching a collection (jsonb +
+`STORED` generated columns), so both sides can come from one set of index declarations. It emits; it doesn't
+apply.
 
 ## Development
 
@@ -196,12 +159,11 @@ On mobile, encryption has its driver and key seam in place, but has not been ver
 unit tests mock op-sqlite and stop at the adapter boundary. The Node driver is tested on Linux against the
 real cipher; it has not been run inside Electron.
 
-Sync is implemented -- outbox, tombstones, hybrid logical clocks, conflict resolution and Postgres
-schema generation -- but has not been run against a real remote. Tombstone garbage collection and retry
-backoff are not done; see [ADR 003](docs/adr/003-sync-layer.md).
+There is no sync engine yet; [ADR 004](docs/adr/004-server-authoritative-sync.md) has the design.
 
 Design decisions live in [docs/adr](docs/adr): [realized index columns](docs/adr/001-realized-index-columns.md),
-[at-rest encryption](docs/adr/002-at-rest-encryption.md), [sync](docs/adr/003-sync-layer.md).
+[at-rest encryption](docs/adr/002-at-rest-encryption.md),
+[the removed sync layer](docs/adr/003-sync-layer.md), [the planned one](docs/adr/004-server-authoritative-sync.md).
 `CODE_REVIEW_AND_PLAN.md` has the original review and roadmap.
 
 ## License
