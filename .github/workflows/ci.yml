@@ -44,3 +44,30 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  # The packed package in a real Electron app on Windows, with the cipher
+  # library compiled for Electron's ABI (it has no prebuilt binary for this
+  # Electron version).
+  electron:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.11.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test in Electron
+        run: pnpm test:electron

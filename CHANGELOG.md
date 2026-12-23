@@ -45,6 +45,9 @@
 
 ### Changed
 
+- `react-native-sqlite-2` is no longer listed in `bundledDependencies`. The
+  tarball never contained it, and the entry made `pnpm pack` and
+  `pnpm publish` fail.
 - `PSHTransaction.toAdd` is no longer public; `count` still is.
 - package.json has an `exports` map. `p-shooter`, `p-shooter/node` and
   `p-shooter/dist/*` resolve; other deep imports don't.

@@ -101,7 +101,8 @@ const db = await PSHDatabase.connect({
 
 It writes the SQLCipher 4 format, and refuses to open on a wrong key, an empty key, a plaintext file given
 a key, or a build without the cipher. In Electron, open the database in the main process, and rebuild the
-native module for Electron's ABI.
+native module for Electron's ABI. The library publishes no prebuilt binary for the newest Electron versions, so
+that rebuild may compile it, which needs a C++ toolchain.
 
 Two things to be clear about:
 
@@ -145,6 +146,8 @@ pnpm build
 ```
 
 `PSHBetterSQLiteDriver` is the exception: its tests run the real cipher against real files.
+`pnpm test:electron` (after `pnpm build`) also installs the packed package in an empty Electron app and runs
+the driver there; CI does this on Windows.
 
 The real `react-native-sqlite-2` driver only runs inside a React Native runtime, so unit tests exercise
 `PSHDatabase`/`PSHCollection` against `tests/support/FakeSQLite.ts`, a minimal in-memory driver that
@@ -156,8 +159,8 @@ Jest/Node, no device or simulator required.
 The local storage layer is implemented and tested (enforced coverage, CI on Node 22/24).
 
 On mobile, encryption has its driver and key seam in place, but has not been verified on a device — the
-unit tests mock op-sqlite and stop at the adapter boundary. The Node driver is tested on Linux against the
-real cipher; it has not been run inside Electron.
+unit tests mock op-sqlite and stop at the adapter boundary. The Node driver is tested against the real
+cipher, in Node on Linux and inside Electron 44 on Windows.
 
 There is no sync engine yet; [ADR 004](docs/adr/004-server-authoritative-sync.md) has the design.
 
