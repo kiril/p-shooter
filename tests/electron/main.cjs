@@ -77,7 +77,10 @@ app.whenReady().then(async () => {
   }
   await tests[phase]({ PSHBetterSQLiteDriver, open })
   console.log(`${phase}: ok (Electron ${process.versions.electron}, ABI ${process.versions.modules}, ${process.platform}-${process.arch})`)
-  app.exit(0)
+  // quit(), not exit(). On Windows safeStorage's own key lives in the profile's
+  // Local State file, which Electron writes a while after first use. exit()
+  // skips that write, and what was encrypted can then never be decrypted.
+  app.quit()
 }).catch(e => {
   console.error(e)
   app.exit(1)
