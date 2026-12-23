@@ -1,5 +1,6 @@
 import { freshDb } from './support/db'
 import Pea from '../src/Pea'
+import PSHIndexing from '../src/PSHIndexing'
 
 interface User extends Pea {
   email: string
@@ -79,24 +80,56 @@ describe('PSHTransaction', () => {
     expect(await users.count()).toBe(3)
   })
 
-  it('queues every batched document for sync (regression: the batch path left the outbox out, so batched documents never synced)', async () => {
-    const db = await freshDb({ sync: { nodeId: 'deviceA' } })
-    const users = db.col('users')
-    await users.save<User>({ id: 'u1', collection: 'users', email: 'old@b.com' })
-    await users.delete('u1')
-    await db.outbox!.ack((await db.outbox!.pending(10)).map(e => e.seq))
+  describe('remove', () => {
+    const user = (id: string, email: string): User => ({ id, collection: 'users', email })
 
-    const tx = db.transaction()
-    tx.add(users, { id: 'u1', collection: 'users', email: 'a@b.com' } as User)
-    tx.add(users, { id: 'u2', collection: 'users', email: 'b@b.com' } as User)
-    await tx.execute()
+    it('saves and deletes together, across collections', async () => {
+      const db = await freshDb()
+      await db.col('users').save(user('u1', 'a@b.com'))
+      const tx = db.transaction()
+      tx.add(db.col('users'), user('u2', 'b@b.com'))
+      tx.remove(db.col('users'), 'u1')
+      tx.add(db.col('meta'), { id: 'cursor', collection: 'meta' })
+      expect(tx.count).toBe(3)
+      await tx.execute()
 
-    const queued = await db.outbox!.pending(10)
-    expect(queued.map(e => [e.id, e.op, JSON.parse(e.json!).email])).toEqual([['u1', 'upsert', 'a@b.com'], ['u2', 'upsert', 'b@b.com']])
-    // The queued version is the stored one, and the earlier delete no longer applies.
-    expect(await db.outbox!.documentHlc('users', 'u1')).toBe(queued[0].hlc)
-    expect(await db.outbox!.tombstoneHlc('users', 'u1')).toBeNull()
-    // The clock is persisted, so a restart can't reissue these timestamps.
-    expect(await db.outbox!.getClockState()).toEqual(db.clock!.state)
+      expect(tx.count).toBe(0)
+      expect((await db.col('users').all()).map(u => u.id)).toEqual(['u2'])
+      expect(await db.col('meta').count()).toBe(1)
+    })
+
+    it('stores nothing if any write fails, and keeps the batch queued', async () => {
+      const db = await freshDb({ indices: { users: [PSHIndexing.make({ path: 'email', unique: true })] } })
+      const users = db.col('users')
+      await users.save(user('u1', 'a@b.com'))
+      await users.save(user('u2', 'taken@b.com'))
+      const tx = db.transaction()
+      tx.remove(users, 'u1')
+      tx.add(users, user('u3', 'taken@b.com'))
+      await expect(tx.execute()).rejects.toThrow(/UNIQUE/)
+
+      expect((await users.all()).map(u => u.id).sort()).toEqual(['u1', 'u2'])
+      expect(tx.count).toBe(2)
+    })
+
+    it('runs in call order, so the last call for an id wins', async () => {
+      const db = await freshDb()
+      const users = db.col('users')
+      const tx = db.transaction()
+      tx.add(users, user('gone', 'a@b.com'))
+      tx.remove(users, 'gone')
+      tx.remove(users, 'kept')
+      tx.add(users, user('kept', 'b@b.com'))
+      await tx.execute()
+      expect((await users.all()).map(u => u.id)).toEqual(['kept'])
+    })
+
+    it('accepts a collection that does not exist yet', async () => {
+      const db = await freshDb()
+      const tx = db.transaction()
+      tx.remove(db.col('users'), 'u1')
+      await tx.execute()
+      expect(await db.col('users').count()).toBe(0)
+    })
   })
 })

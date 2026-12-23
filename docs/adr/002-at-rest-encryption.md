@@ -146,7 +146,7 @@ the same fail-closed rule. That package's cipher is a separate implementation
   the published bundle. Externals are now derived from package.json
   (275KB → 48KB).
 - Encryption is at rest only. Sync payloads leave the device outside this
-  boundary — see ADR 003.
+  boundary — see ADR 004.
 
 ## Still outstanding
 

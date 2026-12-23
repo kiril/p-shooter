@@ -20,10 +20,9 @@
 >   *not* FIPS-validated, so not CJIS-audit compliant; that trade-off is
 >   recorded in the ADR.
 >
-> - **Phase 5 (sync) is implemented** -- outbox, tombstones, hybrid logical
->   clocks, conflict resolution, and Postgres schema generation, per
->   [ADR 003](docs/adr/003-sync-layer.md). Not yet run against a real remote;
->   tombstone GC and retry backoff remain open.
+> - **Phase 5 (sync) was built and then removed** before any release. See
+>   [ADR 004](docs/adr/004-server-authoritative-sync.md) for why, and for the
+>   design that replaces it.
 >
 > The "Development plan" section below is kept as written for historical
 > context.

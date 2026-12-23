@@ -8,22 +8,15 @@
   `better-sqlite3-multiple-ciphers` (SQLCipher 4 format), exported from the new
   `p-shooter/node` entry point. Like the op-sqlite driver, it refuses to open
   rather than fall back to plaintext.
-- `PSHSyncTransport.pull` may return `hasMore`.
+- **`PSHTransaction.remove(collection, id)`**, so one transaction can save and
+  delete together, across collections.
 
 ### Fixed
 
-- **Batched writes never synced.** `PSHTransaction` stored documents without an
-  outbox entry or a version. It now writes exactly what `save()` does.
-- **`deleteOne` never synced.** It deleted locally without a tombstone or an
-  outbox entry, so the documents came back on the next pull. `wipe()` is still
-  local only, now by documented design.
 - **A unique index collision overwrote another document.** Saving a document
   whose unique value another one already held replaced that one's content, and
   the saved document didn't exist. The save now fails with a UNIQUE constraint
-  error. A pulled change that collides fails too, and stops the pull there.
-- **`sync()` pulled only one page** and reported success with changes still
-  waiting. It now pulls until the remote is drained.
-
+  error.
 - **Collections indexing the same field shared one index.** Index names didn't
   include the collection, so only the first was created. The others ran without
   an index, and a `unique` one was never enforced. Names are now
@@ -42,8 +35,17 @@
   already resolved. The driver now holds it back until the transaction ends.
 - The error for a row with no id no longer contains the document.
 
+### Removed
+
+- **The sync engine** (`PSHSyncEngine`, `PSHOutbox`, `PSHHybridClock`,
+  `config.sync` and their types). It lost edits when two writers changed
+  different fields of the same document, and one change the remote refused
+  blocked every later one. It was never in an npm release. ADR 004 has the
+  design that replaces it. `PSHPostgresSchema` stays, without the `hlc` column.
+
 ### Changed
 
+- `PSHTransaction.toAdd` is no longer public; `count` still is.
 - package.json has an `exports` map. `p-shooter`, `p-shooter/node` and
   `p-shooter/dist/*` resolve; other deep imports don't.
 - `react-native` is an optional peer dependency, so that Node and Electron apps
@@ -93,12 +95,7 @@ published 0.1.30 still contains all ten bugs listed under *Fixed*.
   This is AES-256 but **not** a FIPS-validated module, so it does not satisfy
   CJIS. Not verified on a device.
 
-- **Sync** (`config.sync`, off by default): an outbox written in the same
-  transaction as every document change, tombstones for offline deletes, hybrid
-  logical clocks instead of wall-clock LWW, conflict resolution with a
-  `resolve` hook, and `PSHPostgresSchema` to emit the matching Postgres DDL.
-  Transport is yours — `PSHSyncEngine` takes a two-method `PSHSyncTransport`.
-  Not yet run against a real remote.
+- `PSHPostgresSchema`, which emits the Postgres DDL matching a collection.
 
 - A test seam (`PSHDatabase.forTesting`, `PSHSQLDriver`) that makes the library
   testable without a React Native runtime. 195 tests, enforced coverage, CI on
@@ -150,7 +147,4 @@ published 0.1.30 still contains all ten bugs listed under *Fixed*.
 
 ### Known gaps
 
-- Encryption is unverified on a device; sync is unverified against a real remote.
-- Tombstones accumulate forever (GC needs an acknowledged watermark from the
-  remote). `attempts` is recorded but nothing acts on it, so an unsendable
-  change retries indefinitely. `nodeId` is supplied by the caller and unvalidated.
+- Encryption is unverified on a device.

@@ -1,5 +1,5 @@
-import PSHIndexing, { PSHIndexSpec } from '../PSHIndexing'
-import { PSHDataType, assertNever, assertSafeIdentifier } from '../shared'
+import PSHIndexing, { PSHIndexSpec } from './PSHIndexing'
+import { PSHDataType, assertNever, assertSafeIdentifier } from './shared'
 
 /**
  * Emits the Postgres DDL mirroring a collection's local SQLite schema.
@@ -79,15 +79,12 @@ const toGeneratedColumnSQL = (path: string, type: PSHDataType): string => {
 const createTableSQL = (collection: string): string => {
   assertSafeIdentifier(collection)
   // jsonb, not json: a generated column's expression must be IMMUTABLE, which
-  // the jsonb extraction operators are. `hlc` is the sync version column (see
-  // docs/adr/003-sync-layer.md) and is nullable so rows written before sync
-  // was enabled remain legal.
+  // the jsonb extraction operators are.
   return [
     `CREATE TABLE IF NOT EXISTS ${collection} (`,
     `  id VARCHAR(32) PRIMARY KEY,`,
     `  json JSONB NOT NULL,`,
-    `  date BIGINT NOT NULL,`,
-    `  hlc TEXT`,
+    `  date BIGINT NOT NULL`,
     `)`,
   ].join('\n')
 }
